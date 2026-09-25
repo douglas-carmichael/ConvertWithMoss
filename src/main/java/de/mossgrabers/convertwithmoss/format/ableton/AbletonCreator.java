@@ -4,23 +4,33 @@
 
 package de.mossgrabers.convertwithmoss.format.ableton;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 
+import de.mossgrabers.convertwithmoss.core.IInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.INotifier;
+import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractWavCreator;
 import de.mossgrabers.convertwithmoss.core.model.IAudioMetadata;
@@ -35,28 +45,64 @@ import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultFilter;
+import de.mossgrabers.tools.FileUtils;
 import de.mossgrabers.tools.XMLUtils;
 import de.mossgrabers.tools.ui.Functions;
 
 
 /**
- * Creator for Ableton ADV files. Such a file is a renamed GZIP file with the ending "adv" and
- * contains a metadata description file in XML format.
+ * Creator for Ableton Sampler presets (ADV), Live Sets (ALS) and Live Packs (ALP). A preset is a
+ * renamed GZIP file with the ending "adv" which contains a metadata description file in XML
+ * format. A preset library is written as a Live Pack, which contains the presets and their samples
+ * like a project which Live packs itself. A performance is written as a Live Set in a project
+ * folder with one track for each instrument, a performance library as a Live Pack of such Live
+ * Sets.
  *
  * @author Jürgen Moßgraber
  */
 public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
 {
-    private static final String                  FALSE           = "false";
-    private static final String                  TEMPLATE_FOLDER = "de/mossgrabers/convertwithmoss/templates/adv/";
+    private static final String                  FALSE                  = "false";
+    private static final String                  TEMPLATE_FOLDER        = "de/mossgrabers/convertwithmoss/templates/adv/";
+    private static final String                  VERSION_11             = "11";
+    private static final String                  VERSION_12             = "12";
 
-    private static final Map<FilterType, String> FILTER_TYPES    = new EnumMap<> (FilterType.class);
+    private static final String                  PRESET_ENDING          = "adv";
+    private static final String                  SET_ENDING             = "als";
+    private static final String                  PACK_ENDING            = "alp";
+    private static final String                  SAMPLES_FOLDER         = "Samples/Imported/";
+    private static final String                  PRESETS_FOLDER         = "Presets/Instruments/Sampler/";
+    /** The folder which marks a folder as a project folder of Live. */
+    private static final String                  PROJECT_INFO_FOLDER    = "Ableton Project Info";
+    private static final String                  PROJECT_FOLDER_SUFFIX  = " Project";
+    private static final String                  TEMP_PREFIX            = "ConvertWithMoss-";
+    /** The sample paths of a preset of the user library are relative to the library. */
+    private static final int                     PATH_TYPE_USER_LIBRARY = 6;
+    /** The sample paths of a Live Set or a preset of a project are relative to the project folder. */
+    private static final int                     PATH_TYPE_PROJECT      = 3;
+    /** The root of the absolute sample paths which are stored when the samples have no location on this machine, e.g. in a pack. */
+    private static final String                  ABSOLUTE_PATH_ROOT     = "/Volumes/data/";
+
+    private static final Map<FilterType, String> FILTER_TYPES           = new EnumMap<> (FilterType.class);
     static
     {
         FILTER_TYPES.put (FilterType.LOW_PASS, "0");
         FILTER_TYPES.put (FilterType.HIGH_PASS, "1");
         FILTER_TYPES.put (FilterType.BAND_PASS, "2");
         FILTER_TYPES.put (FilterType.BAND_REJECTION, "3");
+    }
+
+
+    /**
+     * Where the samples of a device are stored.
+     *
+     * @param folder The path of the sample folder below 'Samples/Imported'
+     * @param pathType The type of the relative sample paths
+     * @param absoluteFolder The absolute path of the sample folder
+     */
+    private record SampleLocation (String folder, int pathType, String absoluteFolder)
+    {
+        // Intentionally empty
     }
 
 
@@ -77,34 +123,186 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     {
         final String safeFileName = SafeFileNames.create (multisampleSource.getName ());
 
-        final File sampleFolder = new File (destinationFolder, "Samples/Imported/" + safeFileName);
+        final File sampleFolder = new File (destinationFolder, SAMPLES_FOLDER + safeFileName);
         if (!sampleFolder.exists () && !sampleFolder.mkdirs ())
         {
             this.notifier.logError ("IDS_NOTIFY_FOLDER_COULD_NOT_BE_CREATED", sampleFolder.getAbsolutePath ());
             return;
         }
 
-        final File multiSampleFolder = new File (destinationFolder, "Presets/Instruments/Sampler/");
+        final File multiSampleFolder = new File (destinationFolder, PRESETS_FOLDER);
         if (!multiSampleFolder.exists () && !multiSampleFolder.mkdirs ())
         {
             this.notifier.logError ("IDS_NOTIFY_FOLDER_COULD_NOT_BE_CREATED", multiSampleFolder.getAbsolutePath ());
             return;
         }
 
-        final File multiFile = this.createUniqueFilename (multiSampleFolder, SafeFileNames.create (multisampleSource.getName ()), "adv");
+        final File multiFile = this.createUniqueFilename (multiSampleFolder, safeFileName, PRESET_ENDING);
         this.notifier.log ("IDS_NOTIFY_STORING", multiFile.getAbsolutePath ());
 
-        final Map<String, File> writtenSamples = new HashMap<> ();
-        for (final File sampleFile: this.writeSamples (sampleFolder, multisampleSource))
-            writtenSamples.put (sampleFile.getName (), sampleFile);
-
-        final Optional<String> xmlCode = this.createXMLDocument (multiFile.getName (), multisampleSource, writtenSamples);
+        final Map<String, File> writtenSamples = this.writeSampleFiles (sampleFolder, multisampleSource);
+        final SampleLocation location = new SampleLocation (safeFileName, PATH_TYPE_USER_LIBRARY, ABSOLUTE_PATH_ROOT + SAMPLES_FOLDER + safeFileName);
+        final Optional<String> xmlCode = this.createPresetDocument (multiFile.getName (), multisampleSource, writtenSamples, location);
         if (xmlCode.isEmpty ())
             return;
 
-        try (final GZIPOutputStream gos = new GZIPOutputStream (new FileOutputStream (multiFile)))
+        Files.write (multiFile.toPath (), compress (xmlCode.get ()));
+        this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPresetLibraries ()
+    {
+        return true;
+    }
+
+
+    /**
+     * {@inheritDoc} The library is a Live Pack which contains the presets and their samples like a
+     * project: Live installs it into a project folder which is named like the library.
+     */
+    @Override
+    public void createPresetLibrary (final File destinationFolder, final List<IMultisampleSource> multisampleSources, final String libraryName) throws IOException
+    {
+        final File packFile = this.createUniqueFilename (destinationFolder, libraryName, PACK_ENDING);
+        this.notifier.log ("IDS_NOTIFY_STORING", packFile.getAbsolutePath ());
+
+        final File tempFolder = Files.createTempDirectory (TEMP_PREFIX).toFile ();
+        try (final AbletonLivePackWriter pack = new AbletonLivePackWriter (packFile, FileUtils.getNameWithoutType (packFile) + PROJECT_FOLDER_SUFFIX))
         {
-            gos.write (xmlCode.get ().getBytes (StandardCharsets.UTF_8));
+            pack.addFolder (PROJECT_INFO_FOLDER);
+
+            final Set<String> usedNames = new HashSet<> ();
+            for (final IMultisampleSource multisampleSource: multisampleSources)
+            {
+                if (this.isCancelled ())
+                    return;
+
+                final String safeName = createUniqueName (usedNames, SafeFileNames.create (multisampleSource.getName ()));
+                final File sampleFolder = new File (tempFolder, safeName);
+                safeCreateDirectory (sampleFolder);
+                final Map<String, File> writtenSamples = this.writeSampleFiles (sampleFolder, multisampleSource);
+                final SampleLocation location = new SampleLocation (safeName, PATH_TYPE_PROJECT, ABSOLUTE_PATH_ROOT + SAMPLES_FOLDER + safeName);
+                final String presetFileName = safeName + "." + PRESET_ENDING;
+                final Optional<String> xmlCode = this.createPresetDocument (presetFileName, multisampleSource, writtenSamples, location);
+                if (xmlCode.isPresent ())
+                {
+                    addSamples (pack, safeName, writtenSamples);
+                    pack.addFile (PRESETS_FOLDER + presetFileName, compress (xmlCode.get ()));
+                }
+                deleteRecursively (sampleFolder);
+            }
+        }
+        catch (final IOException | RuntimeException ex)
+        {
+            Files.deleteIfExists (packFile.toPath ());
+            throw ex;
+        }
+        finally
+        {
+            deleteRecursively (tempFolder);
+        }
+
+        this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformances ()
+    {
+        return true;
+    }
+
+
+    /**
+     * {@inheritDoc} The performance is a Live Set in a project folder with one track for each
+     * instrument.
+     */
+    @Override
+    public void createPerformance (final File destinationFolder, final IPerformanceSource performanceSource) throws IOException
+    {
+        final String safeName = SafeFileNames.create (performanceSource.getName ());
+        final File projectFolder = this.createUniqueFilename (destinationFolder, safeName + PROJECT_FOLDER_SUFFIX, "");
+        safeCreateDirectory (new File (projectFolder, PROJECT_INFO_FOLDER));
+
+        final File setFile = new File (projectFolder, safeName + "." + SET_ENDING);
+        this.notifier.log ("IDS_NOTIFY_STORING", setFile.getAbsolutePath ());
+        this.logLiveSetVersion ();
+
+        final AbletonLiveSetWriter liveSet = new AbletonLiveSetWriter ();
+        final Set<String> usedNames = new HashSet<> ();
+        for (final IInstrumentSource instrumentSource: performanceSource.getInstruments ())
+        {
+            if (this.isCancelled ())
+                return;
+
+            final String safeInstrumentName = createUniqueName (usedNames, SafeFileNames.create (instrumentSource.getMultisampleSource ().getName ()));
+            final File sampleFolder = new File (projectFolder, SAMPLES_FOLDER + safeInstrumentName);
+            safeCreateDirectory (sampleFolder);
+            this.addTrack (liveSet, instrumentSource, sampleFolder, safeInstrumentName, sampleFolder.getAbsolutePath ());
+        }
+
+        liveSet.write (setFile);
+        this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformanceLibraries ()
+    {
+        return true;
+    }
+
+
+    /**
+     * {@inheritDoc} The library is a Live Pack which contains a Live Set for each performance and
+     * their samples like a project.
+     */
+    @Override
+    public void createPerformanceLibrary (final File destinationFolder, final List<IPerformanceSource> performanceSources, final String libraryName) throws IOException
+    {
+        final File packFile = this.createUniqueFilename (destinationFolder, libraryName, PACK_ENDING);
+        this.notifier.log ("IDS_NOTIFY_STORING", packFile.getAbsolutePath ());
+        this.logLiveSetVersion ();
+
+        final File tempFolder = Files.createTempDirectory (TEMP_PREFIX).toFile ();
+        try (final AbletonLivePackWriter pack = new AbletonLivePackWriter (packFile, FileUtils.getNameWithoutType (packFile) + PROJECT_FOLDER_SUFFIX))
+        {
+            pack.addFolder (PROJECT_INFO_FOLDER);
+
+            final Set<String> usedSetNames = new HashSet<> ();
+            for (final IPerformanceSource performanceSource: performanceSources)
+            {
+                if (this.isCancelled ())
+                    return;
+
+                final String safeName = createUniqueName (usedSetNames, SafeFileNames.create (performanceSource.getName ()));
+                final AbletonLiveSetWriter liveSet = new AbletonLiveSetWriter ();
+                final Set<String> usedInstrumentNames = new HashSet<> ();
+                for (final IInstrumentSource instrumentSource: performanceSource.getInstruments ())
+                {
+                    final String folder = safeName + "/" + createUniqueName (usedInstrumentNames, SafeFileNames.create (instrumentSource.getMultisampleSource ().getName ()));
+                    final File sampleFolder = new File (tempFolder, folder);
+                    safeCreateDirectory (sampleFolder);
+                    final Map<String, File> writtenSamples = this.addTrack (liveSet, instrumentSource, sampleFolder, folder, ABSOLUTE_PATH_ROOT + SAMPLES_FOLDER + folder);
+                    addSamples (pack, folder, writtenSamples);
+                    deleteRecursively (sampleFolder);
+                }
+                pack.addFile (safeName + "." + SET_ENDING, compress (liveSet.createDocument ()));
+            }
+        }
+        catch (final IOException | RuntimeException ex)
+        {
+            Files.deleteIfExists (packFile.toPath ());
+            throw ex;
+        }
+        finally
+        {
+            deleteRecursively (tempFolder);
         }
 
         this.progress.notifyDone ();
@@ -112,18 +310,121 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
 
 
     /**
-     * Create the text of the description file.
+     * Write the samples of an instrument and add a track which plays them to a Live Set.
+     *
+     * @param liveSet The Live Set
+     * @param instrumentSource The instrument
+     * @param sampleFolder The folder into which to write the samples
+     * @param folder The path of the sample folder below 'Samples/Imported' of the project
+     * @param absoluteFolder The absolute path of the sample folder to store in the Live Set
+     * @return The written samples by their file names
+     * @throws IOException Could not write the samples
+     */
+    private Map<String, File> addTrack (final AbletonLiveSetWriter liveSet, final IInstrumentSource instrumentSource, final File sampleFolder, final String folder, final String absoluteFolder) throws IOException
+    {
+        // The Sampler has no key range, therefore the zones are limited to the range of the
+        // instrument
+        instrumentSource.clipKeyRange ();
+
+        final IMultisampleSource multisampleSource = instrumentSource.getMultisampleSource ();
+        final Map<String, File> writtenSamples = this.writeSampleFiles (sampleFolder, multisampleSource);
+        final SampleLocation location = new SampleLocation (folder, PATH_TYPE_PROJECT, absoluteFolder);
+        final Optional<String> device = this.createDevice (VERSION_12, "", multisampleSource, writtenSamples, location, instrumentSource.getTranspose (), instrumentSource.getTuning ());
+        if (device.isPresent ())
+            liveSet.addTrack (multisampleSource.getName (), device.get (), instrumentSource.getMidiChannel (), instrumentSource.getGain (), instrumentSource.getPanning ());
+        return writtenSamples;
+    }
+
+
+    /**
+     * Note that a Live Set is written for Live 12 if Live 11 is selected.
+     */
+    private void logLiveSetVersion ()
+    {
+        if (this.settingsConfiguration.getAbletonVersion () != 12)
+            this.notifier.log ("IDS_ADV_SET_ALWAYS_LIVE_12");
+    }
+
+
+    /**
+     * Write the samples of a multi-sample into a folder.
+     *
+     * @param sampleFolder The folder
+     * @param multisampleSource The multi-sample
+     * @return The written samples by their file names, in the order in which they were written
+     * @throws IOException Could not write the samples
+     */
+    private Map<String, File> writeSampleFiles (final File sampleFolder, final IMultisampleSource multisampleSource) throws IOException
+    {
+        final Map<String, File> writtenSamples = new LinkedHashMap<> ();
+        for (final File sampleFile: this.writeSamples (sampleFolder, multisampleSource))
+            writtenSamples.put (sampleFile.getName (), sampleFile);
+        return writtenSamples;
+    }
+
+
+    /**
+     * Add the samples of a device to a pack, compressed with FLAC.
+     *
+     * @param pack The pack
+     * @param folder The path of the sample folder below 'Samples/Imported' of the project
+     * @param writtenSamples The sample files
+     * @throws IOException Could not add a sample
+     */
+    private static void addSamples (final AbletonLivePackWriter pack, final String folder, final Map<String, File> writtenSamples) throws IOException
+    {
+        for (final File sampleFile: writtenSamples.values ())
+            pack.addSample (SAMPLES_FOLDER + folder + "/" + sampleFile.getName (), sampleFile);
+    }
+
+
+    /**
+     * Create the text of the preset file: the device in the document of the selected Live version.
      *
      * @param filename The name of the ADV file
      * @param multisampleSource The multi-sample
      * @param writtenSamples The already stored samples
+     * @param location Where the samples are stored
      * @return The XML structure
      */
-    private Optional<String> createXMLDocument (final String filename, final IMultisampleSource multisampleSource, final Map<String, File> writtenSamples)
+    private Optional<String> createPresetDocument (final String filename, final IMultisampleSource multisampleSource, final Map<String, File> writtenSamples, final SampleLocation location)
+    {
+        final String version = this.settingsConfiguration.getAbletonVersion () == 12 ? VERSION_12 : VERSION_11;
+        final Optional<String> device = this.createDevice (version, filename, multisampleSource, writtenSamples, location, 0, 0);
+        if (device.isEmpty ())
+            return Optional.empty ();
+
+        try
+        {
+            final String text = Functions.textFileFor (TEMPLATE_FOLDER + "ADV" + version + "-Template.xml");
+            return Optional.of (text.replace ("%DEVICE%", device.get ().stripTrailing ()));
+        }
+        catch (final IOException ex)
+        {
+            this.notifier.logError (ex);
+        }
+        return Optional.empty ();
+    }
+
+
+    /**
+     * Create the XML code of the Sampler device from the template of the given Live version.
+     *
+     * @param version The Live version, 11 or 12
+     * @param filename The name of the ADV file which the device references as its preset, empty
+     *            for a device in a Live Set
+     * @param multisampleSource The multi-sample
+     * @param writtenSamples The already stored samples
+     * @param location Where the samples are stored
+     * @param transpose The transposition of the device in semi-tones
+     * @param tuning The tuning of the device in cents
+     * @return The XML code
+     */
+    private Optional<String> createDevice (final String version, final String filename, final IMultisampleSource multisampleSource, final Map<String, File> writtenSamples, final SampleLocation location, final int transpose, final int tuning)
     {
         try
         {
-            final boolean isVersion12 = this.settingsConfiguration.getAbletonVersion () == 12;
+            final boolean isVersion12 = VERSION_12.equals (version);
             final boolean nativeRoundRobin = isVersion12 && multisampleSource.hasRoundRobin () && multisampleSource.isFullRoundRobin ();
             // Without the native round-robin flag the cycles are spread across the sample-select
             // (selector) axis, otherwise all cycles would play at the same time
@@ -134,9 +435,9 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
             // Add all groups
             final List<IGroup> groups = multisampleSource.getNonEmptyGroups (false);
             final String multiSamplePartTemplate = Functions.textFileFor (TEMPLATE_FOLDER + "ADV-MultiSamplePart-Template.xml");
-            final String multisampleParts = addGroups (groups, multiSamplePartTemplate, SafeFileNames.create (multisampleSource.getName ()), writtenSamples, selectorRoundRobin);
+            final String multisampleParts = addGroups (groups, multiSamplePartTemplate, location, writtenSamples, selectorRoundRobin);
 
-            String text = Functions.textFileFor (TEMPLATE_FOLDER + (isVersion12 ? "ADV12-Template.xml" : "ADV11-Template.xml"));
+            String text = Functions.textFileFor (TEMPLATE_FOLDER + "ADV" + version + "-MultiSampler-Template.xml");
 
             int pitchBend = 2;
             if (!groups.isEmpty ())
@@ -202,6 +503,8 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
                 text = text.replace ("%ROUND_ROBIN_MODE%", Integer.toString (getRoundRobinMode (multisampleSource)));
             }
             text = text.replace ("%PITCHBEND_RANGE%", Integer.toString (pitchBend));
+            text = text.replace ("%TRANSPOSE_KEY%", Integer.toString (Math.clamp (transpose, -48, 48)));
+            text = text.replace ("%TRANSPOSE_FINE%", Integer.toString (Math.clamp (tuning, -50, 50)));
             text = addFilter (multisampleSource.getGlobalFilter (), text);
             return Optional.of (text);
         }
@@ -260,7 +563,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     }
 
 
-    private static String addGroups (final List<IGroup> groups, final String multiSamplePartTemplate, final String sampleSubFolder, final Map<String, File> writtenSamples, final boolean selectorRoundRobin) throws IOException
+    private static String addGroups (final List<IGroup> groups, final String multiSamplePartTemplate, final SampleLocation location, final Map<String, File> writtenSamples, final boolean selectorRoundRobin) throws IOException
     {
         final Map<ISampleZone, int []> selectorRanges = selectorRoundRobin ? calculateSelectorRanges (groups) : Collections.emptyMap ();
 
@@ -271,7 +574,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
             {
                 if (zoneCount > 0)
                     result.append ('\n');
-                result.append (addZoneData (zone, zoneCount, multiSamplePartTemplate, sampleSubFolder, writtenSamples, selectorRanges.get (zone)));
+                result.append (addZoneData (zone, zoneCount, multiSamplePartTemplate, location, writtenSamples, selectorRanges.get (zone)));
                 zoneCount++;
             }
         return result.toString ();
@@ -336,7 +639,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     }
 
 
-    private static String addZoneData (final ISampleZone zone, final int zoneCount, final String multiSamplePartTemplate, final String sampleSubFolder, final Map<String, File> writtenSamples, final int [] selectorRange) throws IOException
+    private static String addZoneData (final ISampleZone zone, final int zoneCount, final String multiSamplePartTemplate, final SampleLocation location, final Map<String, File> writtenSamples, final int [] selectorRange) throws IOException
     {
         // Must use the same sanitized name which was used for writing the sample file
         final String zoneFileName = SafeFileNames.create (zone.getName ()) + ".wav";
@@ -350,8 +653,10 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
             throw new FileNotFoundException (Functions.getMessage ("IDS_NOTIFY_ERR_SAMPLE_FILE_NOT_FOUND", zoneFileName));
 
         String zoneContent = multiSamplePartTemplate.replace ("%SAMPLE_ID%", Integer.toString (zoneCount));
-        zoneContent = zoneContent.replace ("%SAMPLE_FOLDER%", sampleSubFolder);
+        zoneContent = zoneContent.replace ("%SAMPLE_FOLDER%", location.folder ());
         zoneContent = zoneContent.replace ("%SAMPLE_FILE%", zoneFileName);
+        zoneContent = zoneContent.replace ("%SAMPLE_PATH_TYPE%", Integer.toString (location.pathType ()));
+        zoneContent = zoneContent.replace ("%SAMPLE_PATH%", XMLUtils.escapeAttribute (location.absoluteFolder () + "/" + zoneFileName));
         zoneContent = zoneContent.replace ("%SAMPLE_START%", Integer.toString (zone.getStart ()));
         zoneContent = zoneContent.replace ("%SAMPLE_END%", Integer.toString (zone.getStop ()));
 
@@ -437,6 +742,64 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
                 if (zone.getPlayLogic () == PlayLogic.RANDOM)
                     return AbletonTag.ROUND_ROBIN_MODE_RANDOM;
         return AbletonTag.ROUND_ROBIN_MODE_FORWARD;
+    }
+
+
+    /**
+     * Create a name which is not used yet, the case of the letters is ignored since the files
+     * are installed on file systems which ignore it. The name is added to the used names.
+     *
+     * @param usedNames The names which are used already
+     * @param name The wanted name
+     * @return The name, with a counter appended if the name is used already
+     */
+    private static String createUniqueName (final Set<String> usedNames, final String name)
+    {
+        String uniqueName = name;
+        int counter = 1;
+        while (!usedNames.add (uniqueName.toLowerCase (Locale.US)))
+        {
+            counter++;
+            uniqueName = name + " (" + counter + ")";
+        }
+        return uniqueName;
+    }
+
+
+    /**
+     * Compress a text with GZIP.
+     *
+     * @param text The text
+     * @return The compressed bytes
+     * @throws IOException Could not compress the text
+     */
+    private static byte [] compress (final String text) throws IOException
+    {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream ();
+        try (final GZIPOutputStream out = new GZIPOutputStream (bytes))
+        {
+            out.write (text.getBytes (StandardCharsets.UTF_8));
+        }
+        return bytes.toByteArray ();
+    }
+
+
+    /**
+     * Delete a folder with all of its content. Errors are ignored since the folders are temporary.
+     *
+     * @param folder The folder
+     */
+    private static void deleteRecursively (final File folder)
+    {
+        try (final Stream<Path> paths = Files.walk (folder.toPath ()))
+        {
+            for (final Path path: paths.sorted (Comparator.reverseOrder ()).toList ())
+                Files.deleteIfExists (path);
+        }
+        catch (final IOException _)
+        {
+            // Temporary files, ignored
+        }
     }
 
 

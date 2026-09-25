@@ -46,9 +46,9 @@
 						</ReleaseLoop>
 						<SampleRef>
 							<FileRef>
-								<RelativePathType Value="6" />
+								<RelativePathType Value="%SAMPLE_PATH_TYPE%" />
 								<RelativePath Value="Samples/Imported/%SAMPLE_FOLDER%/%SAMPLE_FILE%" />
-								<Path Value="/Volumes/data/Samples/Imported/%SAMPLE_FOLDER%/%SAMPLE_FILE%" />
+								<Path Value="%SAMPLE_PATH%" />
 								<Type Value="1" />
 								<LivePackName Value="" />
 								<LivePackId Value="" />

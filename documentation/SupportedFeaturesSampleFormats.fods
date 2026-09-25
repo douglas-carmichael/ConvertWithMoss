@@ -1658,7 +1658,7 @@
       <text:p>Write</text:p>
      </table:table-cell>
      <table:table-cell table:style-name="ce14" office:value-type="string" calcext:value-type="string">
-      <text:p>ADV</text:p>
+      <text:p>ADV / ALS / ALP</text:p>
      </table:table-cell>
      <table:covered-table-cell table:style-name="ce26"/>
      <table:table-cell table:style-name="ce14" table:number-columns-repeated="2"/>
