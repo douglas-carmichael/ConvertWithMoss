@@ -148,7 +148,7 @@ If 'Performance' is selected as the destination type, some workarounds are appli
 
 Ableton uses a generic preset format (*.adv) for all of their devices. For combined rack presets another format (*.adg) is used. All their formats are XML documents which are usually compressed with the open GZIP algorithm; uncompressed documents are read as well.
 
-ConvertWithMoss can extract Sampler and Simpler presets from ADV files as well as all instances of Sampler or Simpler in ADG files when selected as a source. The presets from the Ableton libraries cannot be extracted since their AIFF files use a proprietary encryption algorithm. It writes ADV files as the destination.
+ConvertWithMoss can extract Sampler and Simpler presets from ADV files as well as all instances of Sampler or Simpler in ADG files when selected as a source. The presets from the Ableton libraries cannot be extracted since their AIFF files use a proprietary encryption algorithm. It writes ADV files, Live Sets and Live Packs as the destination.
 
 Live Sets (*.als) and Live Packs (*.alp) are read as well:
 
@@ -156,6 +156,10 @@ Live Sets (*.als) and Live Packs (*.alp) are read as well:
 * A Live Pack is the file in which Live content is distributed and installed. It is read directly, without unpacking it in Live first: all Sampler and Simpler devices of the presets and Live Sets in the pack are read, and their samples, which a pack stores compressed with FLAC, are taken from the pack itself. With the option *Create folder structure*, the folders of the pack are recreated in the output folder below a folder which is named like the pack, as if the pack had been unpacked. Presets in packs of older Live versions (e.g. from 2008 and 2009) are stored in a binary format which is not supported; they are counted and reported. Samples which a pack uses from another pack are only found if the other pack is included.
 
 ADV files and their samples need to be placed in the Ableton user library in the correct folders to allow Ableton to open it. Therefore, ConvertWithMoss creates the necessary folder structure which can be simply copied to the user library. If the source has sub-folders the global option *Create folder structure* should be deactivated otherwise it can be quite tedious to collect all the results files with their additional Ableton sub-folder structure.
+
+A preset library is written as a Live Pack (*.alp) which contains the presets in *Presets/Instruments/Sampler* and their samples in *Samples/Imported*, compressed with FLAC like Live packs them. Live installs the pack like a pack which it created from a project itself - by double-clicking the file, dragging it into Live or with *Install Pack...* in the File menu - and asks for the folder into which to unpack the project folder, which is named like the library.
+
+A performance is written as a Live Set (*.als) in such a project folder with one MIDI track for each instrument: the track receives the MIDI channel of the instrument and carries its volume and panning, its Sampler the transposition, and the zones are limited to the key range of the instrument. A performance library is a Live Pack which contains a Live Set for each performance. Live Sets are written for Live 12, the *Ableton Version* option applies only to presets.
 
 Round-robin is supported in both representations: the native round-robin flag of Live 12 and the classic Sampler way of spreading the cycles across the sample-select (selector) ranges of otherwise identical zones. When writing, the selector representation is used whenever the native flag is not available (Ableton 11) or does not apply (only some of the groups alternate); at the default selector position only the first cycle is heard and the other cycles can be reached by modulating the sample selector.
 
