@@ -110,7 +110,7 @@ public class DecentSamplerDetector extends AbstractDetector<DecentSamplerDetecto
     }
 
     /** The attributes of the amplitude envelope. */
-    private static final String []               ENVELOPE_ATTRIBUTES   =
+    private static final String []      ENVELOPE_ATTRIBUTES  =
     {
         DecentSamplerTag.ENV_ATTACK,
         DecentSamplerTag.ENV_DECAY,
@@ -121,17 +121,17 @@ public class DecentSamplerDetector extends AbstractDetector<DecentSamplerDetecto
         DecentSamplerTag.ENV_RELEASE_CURVE
     };
 
-    private Element                              currentGroupsElement  = null;
-    private Element                              currentGroupElement   = null;
-    private Element                              currentSampleElement  = null;
+    private Element                     currentGroupsElement = null;
+    private Element                     currentGroupElement  = null;
+    private Element                     currentSampleElement = null;
     /** The playback features of the current preset which cannot be converted completely. */
-    private final Set<String>                    unsupportedPlayback   = new LinkedHashSet<> ();
+    private final Set<String>           unsupportedPlayback  = new LinkedHashSet<> ();
     /** The gain (in dB) of the tags of the current preset. */
-    private final Map<String, Double>            tagGains              = new HashMap<> ();
+    private final Map<String, Double>   tagGains             = new HashMap<> ();
     /** The disabled tags of the current preset. */
-    private final Set<String>                    disabledTags          = new HashSet<> ();
+    private final Set<String>           disabledTags         = new HashSet<> ();
     /** The exclusive groups of the sample elements of the current preset. */
-    private final Map<Element, Integer>          exclusiveGroups       = new HashMap<> ();
+    private final Map<Element, Integer> exclusiveGroups      = new HashMap<> ();
 
 
     /**
@@ -574,12 +574,12 @@ public class DecentSamplerDetector extends AbstractDetector<DecentSamplerDetecto
 
 
     /**
-     * Convert the silencing of samples by tags into exclusive groups. A sample stops playing when
-     * a sample which carries one of its silencing tags is triggered. An exclusive group of the
-     * model is mutual: each of its zones stops all the others. Therefore, a tag becomes an
-     * exclusive group only if it is the one silencing tag of every sample which carries it and if
-     * every sample which it silences carries it as well, e.g. several hi-hats which all carry and
-     * are silenced by the tag 'hihat'. Other silencing is reported since it cannot be converted.
+     * Convert the silencing of samples by tags into exclusive groups. A sample stops playing when a
+     * sample which carries one of its silencing tags is triggered. An exclusive group of the model
+     * is mutual: each of its zones stops all the others. Therefore, a tag becomes an exclusive
+     * group only if it is the one silencing tag of every sample which carries it and if every
+     * sample which it silences carries it as well, e.g. several hi-hats which all carry and are
+     * silenced by the tag 'hihat'. Other silencing is reported since it cannot be converted.
      *
      * @param groupsElement The groups element
      */
@@ -780,7 +780,7 @@ public class DecentSamplerDetector extends AbstractDetector<DecentSamplerDetecto
         for (int i = 0; i < effectsElements.getLength (); i++)
         {
             int filters = 0;
-            for (final Element effectElement: XMLUtils.getChildElementsByName ((Element) effectsElements.item (i), DecentSamplerTag.EFFECTS_EFFECT, false))
+            for (final Element effectElement: XMLUtils.getChildElementsByName (effectsElements.item (i), DecentSamplerTag.EFFECTS_EFFECT, false))
             {
                 if (DecentSamplerUiState.isFalse (effectElement.getAttribute (DecentSamplerTag.ENABLED)))
                     continue;
