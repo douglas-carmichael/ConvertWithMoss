@@ -47,7 +47,7 @@
 						<SampleRef>
 							<FileRef>
 								<RelativePathType Value="%SAMPLE_PATH_TYPE%" />
-								<RelativePath Value="Samples/Imported/%SAMPLE_FOLDER%/%SAMPLE_FILE%" />
+								<RelativePath Value="%SAMPLE_RELATIVE_ROOT%Samples/Imported/%SAMPLE_FOLDER%/%SAMPLE_FILE%" />
 								<Path Value="%SAMPLE_PATH%" />
 								<Type Value="1" />
 								<LivePackName Value="" />

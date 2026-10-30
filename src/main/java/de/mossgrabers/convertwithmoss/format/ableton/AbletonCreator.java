@@ -76,8 +76,10 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     private static final String                  PROJECT_INFO_FOLDER    = "Ableton Project Info";
     private static final String                  PROJECT_FOLDER_SUFFIX  = " Project";
     private static final String                  TEMP_PREFIX            = "ConvertWithMoss-";
-    /** The sample paths of a preset of the user library are relative to the library. */
-    private static final int                     PATH_TYPE_USER_LIBRARY = 6;
+    /** The sample paths of a preset are relative to the folder of the preset. */
+    private static final int                     PATH_TYPE_DOCUMENT     = 1;
+    /** The path from the folder of a preset to the folder which contains its 'Samples' folder. */
+    private static final String                  PRESET_TO_ROOT         = "../../../";
     /** The sample paths of a Live Set or a preset of a project are relative to the project folder. */
     private static final int                     PATH_TYPE_PROJECT      = 3;
     /** The root of the absolute sample paths which are stored when the samples have no location on this machine, e.g. in a pack. */
@@ -98,9 +100,11 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
      *
      * @param folder The path of the sample folder below 'Samples/Imported'
      * @param pathType The type of the relative sample paths
+     * @param relativeRoot The path in front of 'Samples/Imported' in the relative sample paths
      * @param absoluteFolder The absolute path of the sample folder
+     * @param presetPath The absolute path of the preset which contains the device
      */
-    private record SampleLocation (String folder, int pathType, String absoluteFolder)
+    private record SampleLocation (String folder, int pathType, String relativeRoot, String absoluteFolder, String presetPath)
     {
         // Intentionally empty
     }
@@ -141,7 +145,9 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
         this.notifier.log ("IDS_NOTIFY_STORING", multiFile.getAbsolutePath ());
 
         final Map<String, File> writtenSamples = this.writeSampleFiles (sampleFolder, multisampleSource);
-        final SampleLocation location = new SampleLocation (safeFileName, PATH_TYPE_USER_LIBRARY, ABSOLUTE_PATH_ROOT + SAMPLES_FOLDER + safeFileName);
+        // The samples are referenced relative to the preset, which works wherever the output
+        // folder is placed, the real absolute paths are the fallback
+        final SampleLocation location = new SampleLocation (safeFileName, PATH_TYPE_DOCUMENT, PRESET_TO_ROOT, toLivePath (sampleFolder), toLivePath (multiFile));
         final Optional<String> xmlCode = this.createPresetDocument (multiFile.getName (), multisampleSource, writtenSamples, location);
         if (xmlCode.isEmpty ())
             return;
@@ -184,8 +190,8 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
                 final File sampleFolder = new File (tempFolder, safeName);
                 safeCreateDirectory (sampleFolder);
                 final Map<String, File> writtenSamples = this.writeSampleFiles (sampleFolder, multisampleSource);
-                final SampleLocation location = new SampleLocation (safeName, PATH_TYPE_PROJECT, ABSOLUTE_PATH_ROOT + SAMPLES_FOLDER + safeName);
                 final String presetFileName = safeName + "." + PRESET_ENDING;
+                final SampleLocation location = new SampleLocation (safeName, PATH_TYPE_PROJECT, "", ABSOLUTE_PATH_ROOT + SAMPLES_FOLDER + safeName, ABSOLUTE_PATH_ROOT + "Instruments/Sampler/" + presetFileName);
                 final Optional<String> xmlCode = this.createPresetDocument (presetFileName, multisampleSource, writtenSamples, location);
                 if (xmlCode.isPresent ())
                 {
@@ -328,7 +334,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
 
         final IMultisampleSource multisampleSource = instrumentSource.getMultisampleSource ();
         final Map<String, File> writtenSamples = this.writeSampleFiles (sampleFolder, multisampleSource);
-        final SampleLocation location = new SampleLocation (folder, PATH_TYPE_PROJECT, absoluteFolder);
+        final SampleLocation location = new SampleLocation (folder, PATH_TYPE_PROJECT, "", absoluteFolder, ABSOLUTE_PATH_ROOT + "Instruments/Sampler/");
         final Optional<String> device = this.createDevice (VERSION_12, "", multisampleSource, writtenSamples, location, instrumentSource.getTranspose (), instrumentSource.getTuning ());
         if (device.isPresent ())
             liveSet.addTrack (multisampleSource.getName (), device.get (), instrumentSource.getMidiChannel (), instrumentSource.getGain (), instrumentSource.getPanning ());
@@ -496,6 +502,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
 
             text = text.replace ("%PRESET_NAME%", XMLUtils.escapeAttribute (multisampleSource.getName ().replace ('.', '_')));
             text = text.replace ("%FILE_NAME%", filename);
+            text = text.replace ("%PRESET_PATH%", XMLUtils.escapeAttribute (location.presetPath ()));
             text = text.replace ("%MULTI_SAMPLE_PARTS%", multisampleParts);
             if (isVersion12)
             {
@@ -656,6 +663,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
         zoneContent = zoneContent.replace ("%SAMPLE_FOLDER%", location.folder ());
         zoneContent = zoneContent.replace ("%SAMPLE_FILE%", zoneFileName);
         zoneContent = zoneContent.replace ("%SAMPLE_PATH_TYPE%", Integer.toString (location.pathType ()));
+        zoneContent = zoneContent.replace ("%SAMPLE_RELATIVE_ROOT%", location.relativeRoot ());
         zoneContent = zoneContent.replace ("%SAMPLE_PATH%", XMLUtils.escapeAttribute (location.absoluteFolder () + "/" + zoneFileName));
         zoneContent = zoneContent.replace ("%SAMPLE_START%", Integer.toString (zone.getStart ()));
         zoneContent = zoneContent.replace ("%SAMPLE_END%", Integer.toString (zone.getStop ()));
@@ -812,5 +820,17 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     private static String formatEnvVolume (final double volume, final double defaultValue)
     {
         return formatDouble (volume < 0 ? defaultValue : volume);
+    }
+
+
+    /**
+     * Format the absolute path of a file as Live stores it, with forward slashes on all platforms.
+     *
+     * @param file The file
+     * @return The path
+     */
+    private static String toLivePath (final File file)
+    {
+        return file.getAbsoluteFile ().toPath ().normalize ().toString ().replace ('\\', '/');
     }
 }

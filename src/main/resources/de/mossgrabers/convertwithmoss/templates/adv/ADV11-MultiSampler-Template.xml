@@ -24,7 +24,7 @@
 					<FileRef>
 						<RelativePathType Value="6" />
 						<RelativePath Value="Presets/Instruments/Sampler/%FILE_NAME%" />
-						<Path Value="/Volumes/data/Instruments/Sampler/%FILE_NAME%" />
+						<Path Value="%PRESET_PATH%" />
 						<Type Value="1" />
 						<LivePackName Value="" />
 						<LivePackId Value="" />
