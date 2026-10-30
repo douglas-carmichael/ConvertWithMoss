@@ -18,6 +18,7 @@
   * New: Live Sets (ALS) are read: every Sampler and Simpler on the tracks of a Live Set, also in racks, becomes a multi-sample named after the Live Set and its track.
   * Fixed: Presets which are stored as plain XML instead of compressed XML could not be read ('Not in GZIP format'), e.g. all 23 drum kits of the '80s hits' pack of Subsocial Studios.
   * Fixed: The samples of presets and Live Sets which were saved with Live 10 or earlier were not found, since these versions store the path of a sample as a list of folders with the name of the file separately.
+  * Fixed: Written presets found their samples only if the output folder was the root of the user library, but not e.g. in a sub-folder of it (#498). A preset referred to its samples relative to the root of the user library, and its absolute sample paths pointed to a folder which does not exist ('/Volumes/data/...'). The samples are now referenced relative to the folder of the preset, which works wherever the output folder is placed as long as its 'Presets' and 'Samples' folders stay together, and their real absolute paths are stored as the fallback. Reading such references, which e.g. the drum kits of the '80s hits' pack of Subsocial Studios use as well, now finds their samples without a search.
 * discoDSP Bliss
   * New: Added support for reading/writing version 3.8 - 3.20 features (round-robin, one-shot). Writing now always uses version 3.20.
   * Fixed: Read version is now logged in decimal not hexadecimal.

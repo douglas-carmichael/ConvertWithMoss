@@ -98,7 +98,7 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
         for (final File sampleFile: this.writeSamples (sampleFolder, multisampleSource))
             writtenSamples.put (sampleFile.getName (), sampleFile);
 
-        final Optional<String> xmlCode = this.createXMLDocument (multiFile.getName (), multisampleSource, writtenSamples);
+        final Optional<String> xmlCode = this.createXMLDocument (multiFile, multisampleSource, writtenSamples);
         if (xmlCode.isEmpty ())
             return;
 
@@ -114,12 +114,12 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     /**
      * Create the text of the description file.
      *
-     * @param filename The name of the ADV file
+     * @param multiFile The ADV file
      * @param multisampleSource The multi-sample
      * @param writtenSamples The already stored samples
      * @return The XML structure
      */
-    private Optional<String> createXMLDocument (final String filename, final IMultisampleSource multisampleSource, final Map<String, File> writtenSamples)
+    private Optional<String> createXMLDocument (final File multiFile, final IMultisampleSource multisampleSource, final Map<String, File> writtenSamples)
     {
         try
         {
@@ -194,7 +194,8 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
             }
 
             text = text.replace ("%PRESET_NAME%", XMLUtils.escapeAttribute (multisampleSource.getName ().replace ('.', '_')));
-            text = text.replace ("%FILE_NAME%", filename);
+            text = text.replace ("%FILE_NAME%", multiFile.getName ());
+            text = text.replace ("%PRESET_PATH%", formatAbsolutePath (multiFile));
             text = text.replace ("%MULTI_SAMPLE_PARTS%", multisampleParts);
             if (isVersion12)
             {
@@ -352,6 +353,9 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
         String zoneContent = multiSamplePartTemplate.replace ("%SAMPLE_ID%", Integer.toString (zoneCount));
         zoneContent = zoneContent.replace ("%SAMPLE_FOLDER%", sampleSubFolder);
         zoneContent = zoneContent.replace ("%SAMPLE_FILE%", zoneFileName);
+        // The relative path above is relative to the preset, the absolute path is the fallback
+        // which Live tries if the relative one does not lead to the sample
+        zoneContent = zoneContent.replace ("%SAMPLE_PATH%", formatAbsolutePath (sampleFile));
         zoneContent = zoneContent.replace ("%SAMPLE_START%", Integer.toString (zone.getStart ()));
         zoneContent = zoneContent.replace ("%SAMPLE_END%", Integer.toString (zone.getStop ()));
 
@@ -449,5 +453,17 @@ public class AbletonCreator extends AbstractWavCreator<AbletonCreatorUI>
     private static String formatEnvVolume (final double volume, final double defaultValue)
     {
         return formatDouble (volume < 0 ? defaultValue : volume);
+    }
+
+
+    /**
+     * Format the absolute path of a file as Live stores it, with forward slashes on all platforms.
+     *
+     * @param file The file
+     * @return The path, escaped for an XML attribute
+     */
+    private static String formatAbsolutePath (final File file)
+    {
+        return XMLUtils.escapeAttribute (file.getAbsoluteFile ().toPath ().normalize ().toString ().replace ('\\', '/'));
     }
 }

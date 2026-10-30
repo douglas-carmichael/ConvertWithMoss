@@ -715,10 +715,11 @@ public class AbletonDetector extends AbstractDetector<MetadataSettingsUI>
 
     /**
      * Try to locate the sample and create a sample data object from it. The sample is first looked
-     * up relative to the root path. Since the root path is calculated with heuristics, which can
-     * fail depending on where the preset and its samples are located, the absolute path stored in
-     * the preset is tried next and finally a search by the name of the sample file is started in
-     * the folder of the preset file.
+     * up relative to the root path - or relative to the folder of the preset if its path is relative
+     * to the preset. Since the root path is calculated with heuristics, which can fail depending on
+     * where the preset and its samples are located, the absolute path stored in the preset is tried
+     * next and finally a search by the name of the sample file is started in the folder of the
+     * preset file.
      *
      * @param multiSampleFile The multi-sample source file
      * @param fileRefElement The file reference element
@@ -729,7 +730,9 @@ public class AbletonDetector extends AbstractDetector<MetadataSettingsUI>
     private ISampleData getSampleData (final File multiSampleFile, final Element fileRefElement, final File rootPath) throws IOException
     {
         final String relativePath = getRelativePath (fileRefElement);
-        File sampleFile = new File (rootPath, relativePath);
+        final boolean isRelativeToDocument = getIntegerValueAttribute (fileRefElement, AbletonTag.TAG_RELATIVE_PATH_TYPE, -1) == AbletonTag.RELATIVE_PATH_TYPE_DOCUMENT;
+        final File baseFolder = isRelativeToDocument ? multiSampleFile.getParentFile () : rootPath;
+        File sampleFile = new File (baseFolder, relativePath);
         if (!sampleFile.isFile ())
         {
             final String absolutePath = getAbsolutePath (fileRefElement);
@@ -750,7 +753,7 @@ public class AbletonDetector extends AbstractDetector<MetadataSettingsUI>
 
             if (!sampleFile.isFile ())
             {
-                this.notifier.logError ("IDS_NOTIFY_ERR_SAMPLE_DOES_NOT_EXIST", new File (rootPath, relativePath).getAbsolutePath ());
+                this.notifier.logError ("IDS_NOTIFY_ERR_SAMPLE_DOES_NOT_EXIST", new File (baseFolder, relativePath).getAbsolutePath ());
                 return null;
             }
         }

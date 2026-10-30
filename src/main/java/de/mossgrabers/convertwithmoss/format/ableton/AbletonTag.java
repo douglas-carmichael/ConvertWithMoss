@@ -75,6 +75,8 @@ public class AbletonTag
     public static final String TAG_RELATIVE_PATH           = "RelativePath";
     /** The name of the relative path type tag. */
     public static final String TAG_RELATIVE_PATH_TYPE      = "RelativePathType";
+    /** The relative path type of a path which is relative to the folder of its preset or set. */
+    public static final int    RELATIVE_PATH_TYPE_DOCUMENT = 1;
     /** The name of the Live Pack which owns a file reference. */
     public static final String TAG_LIVE_PACK_NAME          = "LivePackName";
     /** The identifier of the Live Pack which owns a file reference. */
