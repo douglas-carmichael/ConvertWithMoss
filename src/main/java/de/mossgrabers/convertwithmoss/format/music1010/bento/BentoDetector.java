@@ -41,6 +41,8 @@ import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZon
 import de.mossgrabers.convertwithmoss.core.settings.MetadataSettingsUI;
 import de.mossgrabers.convertwithmoss.file.AudioFileUtils;
 import de.mossgrabers.convertwithmoss.file.StreamUtils;
+import de.mossgrabers.convertwithmoss.format.music1010.Music1010Lfo;
+import de.mossgrabers.convertwithmoss.format.music1010.Music1010PolyMode;
 import de.mossgrabers.convertwithmoss.format.music1010.Music1010Tag;
 import de.mossgrabers.convertwithmoss.format.wav.WavFileSampleData;
 import de.mossgrabers.tools.FileUtils;
@@ -163,7 +165,7 @@ public class BentoDetector extends AbstractDetector<MetadataSettingsUI>
             return Optional.empty ();
         }
         final String versionAttribute = sessionElement.getAttribute (Music1010Tag.ATTR_VERSION);
-        if (versionAttribute == null || !"1".equals (versionAttribute))
+        if (versionAttribute == null || Integer.parseInt (versionAttribute) > 2)
         {
             this.notifier.logError ("IDS_1010_MUSIC_WRONG_VERSION", versionAttribute == null ? "'none'" : versionAttribute);
             return Optional.empty ();
@@ -236,6 +238,7 @@ public class BentoDetector extends AbstractDetector<MetadataSettingsUI>
         {
             defaultLoop = new DefaultSampleLoop ();
             defaultLoop.setType (loopMode == 2 ? LoopType.ALTERNATING : LoopType.FORWARDS);
+            defaultLoop.setCrossfade (XMLUtils.getIntegerAttribute (instParamsElement, Music1010Tag.ATTR_LOOP_FADE_AMOUNT, 0) / 1000.0);
         }
 
         final boolean isReversed = XMLUtils.getIntegerAttribute (instParamsElement, Music1010Tag.ATTR_REVERSE, 0) > 0;
@@ -267,8 +270,10 @@ public class BentoDetector extends AbstractDetector<MetadataSettingsUI>
                 zone.setExclusiveGroup (exclusiveGroup);
 
         final IMultisampleSource multisampleSource = this.createMultisampleSource (sourceFile, new File (pathPrefix).getName (), Collections.singletonList (group));
+        Music1010PolyMode.readPolyphony (instParamsElement, multisampleSource);
         parseEffects (instParamsElement, multisampleSource);
         readVelocityModulators (instElement, group);
+        Music1010Lfo.readLfoModulators (instParamsElement, instElement, group, false);
 
         return Optional.of (new DefaultInstrumentSource (multisampleSource, midiChannel));
     }
@@ -395,6 +400,12 @@ public class BentoDetector extends AbstractDetector<MetadataSettingsUI>
                 loop.setStart (loopStart);
                 loop.setEnd (loopEnd);
                 sampleZone.addLoop (loop);
+
+                // Some patches contain a play-back length which ends before the loop end (e.g.
+                // the length of the sample before it was re-sampled to 48kHz), extend it to
+                // include the full loop
+                if (length > 0 && loopEnd > sampleZone.getStop ())
+                    sampleZone.setStop (loopEnd);
             }
         }
 

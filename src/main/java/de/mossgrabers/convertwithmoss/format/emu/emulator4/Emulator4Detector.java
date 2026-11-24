@@ -27,6 +27,7 @@ import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
@@ -39,6 +40,7 @@ import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleLoo
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.core.model.implementation.InMemorySampleData;
 import de.mossgrabers.convertwithmoss.core.settings.MetadataSettingsUI;
+import de.mossgrabers.convertwithmoss.format.emu.EmuLfoModulation;
 import de.mossgrabers.tools.FileUtils;
 
 
@@ -70,6 +72,7 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
         int                rootKey;
         double             tuning;
         boolean            hasLoop;
+        boolean            loopInRelease;
         int                loopStart;
         int                loopEnd;
     }
@@ -341,6 +344,7 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
             // for 261 of 300 loops of the 'Analogia' CD-ROM (see the Emulator III detector)
             sample.loopEnd = Math.min ((int) (loopEndOffset - Emulator4Constants.SAMPLE_STRUCT_SIZE) / 2, numFrames - 1);
             sample.hasLoop = sample.loopStart >= 0 && sample.loopStart < numFrames && sample.loopEnd > sample.loopStart;
+            sample.loopInRelease = (options & Emulator4Constants.OPTION_LOOP_IN_RELEASE) > 0;
         }
 
         samplesByIndex.put (Integer.valueOf (sampleIndex), sample);
@@ -499,6 +503,8 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
         double filterEnvelopeDepth = 0;
         double filterKeyTracking = 0;
         double filterVelocity = 0;
+        int bendCents = 0;
+        double pitchEnvelopeDepth = 0;
         for (int slot = 0; slot < Emulator4Constants.NUM_MOD_CORDS; slot++)
         {
             final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
@@ -514,16 +520,39 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
                 filterEnvelopeDepth = Math.clamp (amount / 127.0, -1, 1);
             else if (destination == Emulator4Constants.MOD_DEST_CUTOFF && source == Emulator4Constants.MOD_SOURCE_KEY)
                 filterKeyTracking = Math.clamp (amount / 127.0 * Emulator4Constants.FULL_KEY_TRACKING, 0, 1);
+            else if (destination == Emulator4Constants.MOD_DEST_CUTOFF && source == Emulator4Constants.MOD_SOURCE_KEY_CENTER)
+                filterKeyTracking = Math.clamp (amount / 127.0 * 2 * Emulator4Constants.FULL_KEY_TRACKING, 0, 1);
             // The velocity opens the filter with a positive amount, like the velocity cord of the
             // amplifier makes a note louder
             else if (destination == Emulator4Constants.MOD_DEST_CUTOFF && source >= Emulator4Constants.MOD_SOURCE_VELOCITY_FIRST && source <= Emulator4Constants.MOD_SOURCE_VELOCITY_LAST)
                 filterVelocity = Math.clamp (amount / 127.0, -1, 1);
+            // The pitch wheel bends up and down by the same range, a voice without this cord does
+            // not bend at all. The range is rounded to semi-tones, e.g. the amount 8 of the factory
+            // cord set is 2.02 semi-tones and stands for 2
+            else if (destination == Emulator4Constants.MOD_DEST_PITCH && source == Emulator4Constants.MOD_SOURCE_PITCH_WHEEL)
+                bendCents = (int) Math.round (Math.abs (amount) / 127.0 * Emulator4Constants.FULL_PITCH_CENTS / 100.0) * 100;
+            // The auxiliary envelope into the pitch is the pitch envelope; the subtracting variant
+            // of the source lowers the pitch
+            else if (destination == Emulator4Constants.MOD_DEST_PITCH && source >= Emulator4Constants.MOD_SOURCE_AUX_ENV_FIRST && source <= Emulator4Constants.MOD_SOURCE_AUX_ENV_LAST)
+            {
+                final int signedAmount = source == Emulator4Constants.MOD_SOURCE_AUX_ENV_LAST ? -amount : amount;
+                pitchEnvelopeDepth = Math.clamp (signedAmount / 127.0 * Emulator4Constants.FULL_PITCH_CENTS / IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1);
+            }
         }
 
         final int pztOffset = offset + Emulator4Constants.VOICE_PZT_OFFSET;
         final IEnvelope amplitudeEnvelope = parseEnvelope (body, pztOffset + Emulator4Constants.PZT_AMPLITUDE_ENVELOPE);
+        final IEnvelope pitchEnvelope = pitchEnvelopeDepth == 0 ? null : parseEnvelope (body, pztOffset + Emulator4Constants.PZT_AUX_ENVELOPE);
 
         final IFilter filter = createFilter (body, offset, pztOffset, filterEnvelopeDepth, filterKeyTracking, filterVelocity);
+
+        // The two LFOs of the voice and the cords which route them
+        final List<EmuLfoModulation.Cord> cords = readCords (body, modOffset);
+        final ILfo [] lfos =
+        {
+            readLfo (body, pztOffset + Emulator4Constants.PZT_LFO1),
+            readLfo (body, pztOffset + Emulator4Constants.PZT_LFO2)
+        };
 
         for (int zoneIndex = 0; zoneIndex < numZones; zoneIndex++)
         {
@@ -580,13 +609,23 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
                 loop.setType (LoopType.FORWARDS);
                 loop.setStart (sample.loopStart);
                 loop.setEnd (sample.loopEnd);
+                loop.setLoopUntilRelease (!sample.loopInRelease);
                 zone.getLoops ().add (loop);
             }
 
             zone.getAmplitudeEnvelopeModulator ().setSource (amplitudeEnvelope);
             zone.getAmplitudeVelocityModulator ().setDepth (velocityToAmplitude);
+            zone.setBendUp (bendCents);
+            zone.setBendDown (-bendCents);
+            if (pitchEnvelope != null)
+            {
+                final IEnvelopeModulator pitchModulator = zone.getPitchEnvelopeModulator ();
+                pitchModulator.setDepth (pitchEnvelopeDepth);
+                pitchModulator.setSource (pitchEnvelope);
+            }
             if (filter != null)
                 zone.setFilter (filter);
+            EmuLfoModulation.applyLfos (zone, cords, lfos);
 
             group.addSampleZone (zone);
         }
@@ -684,6 +723,43 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
 
 
     /**
+     * Read the modulation cord table of a voice.
+     *
+     * @param body The content of the preset chunk
+     * @param modOffset The offset of the modulation cord table
+     * @return The cords in their order, the amounts in the range of -1..1
+     */
+    private static List<EmuLfoModulation.Cord> readCords (final byte [] body, final int modOffset)
+    {
+        final List<EmuLfoModulation.Cord> cords = new ArrayList<> ();
+        for (int slot = 0; slot < Emulator4Constants.NUM_MOD_CORDS; slot++)
+        {
+            final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
+            final int source = body[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] & 0xFF;
+            final int destination = body[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] & 0xFF;
+            cords.add (new EmuLfoModulation.Cord (source, destination, body[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] / 127.0));
+        }
+        return cords;
+    }
+
+
+    /**
+     * Read one of the two LFOs of a voice: rate, wave shape, delay, variation and the free run
+     * flag.
+     *
+     * @param body The content of the preset chunk
+     * @param offset The offset of the LFO
+     * @return The LFO
+     */
+    private static ILfo readLfo (final byte [] body, final int offset)
+    {
+        final double rate = EmuLfoModulation.eosValueToRate (body[offset + Emulator4Constants.LFO_RATE] & 0xFF);
+        final double delay = EmuLfoModulation.eosValueToDelay (body[offset + Emulator4Constants.LFO_DELAY] & 0xFF);
+        return EmuLfoModulation.createLfo (body[offset + Emulator4Constants.LFO_SHAPE] & 0xFF, rate, delay, body[offset + Emulator4Constants.LFO_FREE_RUN] == 0);
+    }
+
+
+    /**
      * Parse one of the envelopes of the primary zone table. An EOS envelope has 6 rate/level stages
      * - attack 1, attack 2, decay 1, decay 2, release 1 and release 2 - while the model has one
      * attack, hold, decay and release stage, so the pairs are added up. A decay 1 stage which stays
@@ -766,7 +842,7 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
             if ((body[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] & 0xFF) != Emulator4Constants.MOD_DEST_CUTOFF || body[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] == 0)
                 continue;
             final int source = body[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] & 0xFF;
-            if (source != Emulator4Constants.MOD_SOURCE_FILTER_ENVELOPE && source != Emulator4Constants.MOD_SOURCE_KEY)
+            if (source != Emulator4Constants.MOD_SOURCE_FILTER_ENVELOPE && source != Emulator4Constants.MOD_SOURCE_KEY && source != Emulator4Constants.MOD_SOURCE_KEY_CENTER)
                 return true;
         }
         return false;

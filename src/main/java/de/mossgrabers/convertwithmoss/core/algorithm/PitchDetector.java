@@ -103,8 +103,8 @@ public final class PitchDetector
     /** Chords of up to this many notes are recognised. */
     private static final int    MAXIMUM_CHORD_NOTES    = 3;
     /**
-     * A harmonic is missing if it holds less than this part of the power of its neighbours - in
-     * a chord only noise is left there.
+     * A harmonic is missing if it holds less than this part of the power of its neighbours - in a
+     * chord only noise is left there.
      */
     private static final double MISSING_HARMONIC       = 0.03;
     /** A harmonic needs this part of the power of all harmonics to start the series of a note. */
@@ -177,12 +177,31 @@ public final class PitchDetector
         for (final Double offset: offsets)
             if (Math.abs (offset.doubleValue () - median) <= AGREEMENT_RANGE)
                 agreeingZones++;
-        if (agreeingZones < MINIMUM_AGREEMENT * offsets.size ())
-            return Optional.empty ();
         // Rounded like the transposition which moves the root keys onto the pitch
-        if (hasFewZones && Math.round (-median) % 12 != 0)
+        if ((agreeingZones < MINIMUM_AGREEMENT * offsets.size ()) || (hasFewZones && Math.round (-median) % 12 != 0))
             return Optional.empty ();
         return Optional.of (new Result (median, agreeingZones, offsets.size ()));
+    }
+
+
+    /**
+     * Measure the pitch of the sample of one zone, e.g. to find the root key of a sample whose file
+     * does not contain one. Unlike {@link #detect(List)} the measurement does not depend on the
+     * root key of the zone.
+     *
+     * @param zone The zone whose sample to measure, its sample data, start, stop and loops must be
+     *            set
+     * @param expectedNote The note around which the pitch is expected, e.g. the middle of the key
+     *            range of the zone; the search is limited to three octaves around it
+     * @return The pitch as a MIDI note including the fraction of a semitone, empty if the sample
+     *         could not be read or is not clearly pitched
+     */
+    public static Optional<Double> measurePitch (final ISampleZone zone, final int expectedNote)
+    {
+        final double pitch = measureFrequency (zone, noteToFrequency (expectedNote));
+        if (Double.isNaN (pitch))
+            return Optional.empty ();
+        return Optional.of (Double.valueOf (CONCERT_PITCH_NOTE + 12 * MathUtils.log2 (pitch / CONCERT_PITCH)));
     }
 
 
@@ -221,6 +240,25 @@ public final class PitchDetector
      */
     private static double measure (final ISampleZone zone)
     {
+        final double notatedFrequency = noteToFrequency (zone.getKeyRoot ());
+        final double pitch = measureFrequency (zone, notatedFrequency);
+        if (Double.isNaN (pitch))
+            return Double.NaN;
+        // The tuning of the zone shifts the playback, so it is part of what the root key sounds
+        return 12 * MathUtils.log2 (pitch / notatedFrequency) + zone.getTuning ();
+    }
+
+
+    /**
+     * Measure the frequency of the sample of one zone.
+     *
+     * @param zone The zone to measure
+     * @param notatedFrequency The frequency around which the pitch is expected, which limits the
+     *            search to three octaves around it
+     * @return The pitch in Hertz, not a number if it could not be measured
+     */
+    private static double measureFrequency (final ISampleZone zone, final double notatedFrequency)
+    {
         final int [] signal;
         final int sampleRate;
         try
@@ -240,9 +278,8 @@ public final class PitchDetector
 
         // The loop is what the destination plays while a key is held - if it has no clear pitch,
         // e.g. because it is noisy, the loudest part after the attack is measured instead
-        final double notatedFrequency = noteToFrequency (zone.getKeyRoot ());
         final double [] loop = pickLoop (signal, sampleRate, zone);
-        double pitch = loop == null ? -1 : estimatePitch (loop, sampleRate, notatedFrequency);
+        double pitch = loop.length == 0 ? -1 : estimatePitch (loop, sampleRate, notatedFrequency);
         if (pitch < 0)
         {
             final double [] segment = pickLoudestPart (signal, sampleRate, zone);
@@ -250,21 +287,18 @@ public final class PitchDetector
                 return Double.NaN;
             pitch = estimatePitch (segment, sampleRate, notatedFrequency);
         }
-        if (pitch <= 0)
-            return Double.NaN;
-        // The tuning of the zone shifts the playback, so it is part of what the root key sounds
-        return 12 * MathUtils.log2 (pitch / notatedFrequency) + zone.getTuning ();
+        return pitch <= 0 ? Double.NaN : pitch;
     }
 
 
     /**
      * Pick the loop of a sample, which is what the destination plays while a key is held. A loop
-     * which is shorter than the analysed part is repeated, exactly as the device repeats it.
+     * which is shorter than the analyzed part is repeated, exactly as the device repeats it.
      *
      * @param signal The mono signal of the sample
      * @param sampleRate The sample rate
      * @param zone The zone of the sample
-     * @return The segment, null if the zone has no loop which can be measured
+     * @return The segment, an empty array if the zone has no loop which can be measured
      */
     private static double [] pickLoop (final int [] signal, final int sampleRate, final ISampleZone zone)
     {
@@ -277,12 +311,12 @@ public final class PitchDetector
             final int loopLength = loop.getEnd () - loopStart + 1;
             if (loopStart < start || loopStart + loopLength > stop || loopLength < MINIMUM_LOOP * sampleRate)
                 continue;
-            final double [] segment = new double [Math.min (maximumLength, Math.max (loopLength, MINIMUM_SEGMENT_FRAMES))];
+            final double [] segment = new double [Math.clamp (loopLength, MINIMUM_SEGMENT_FRAMES, maximumLength)];
             for (int i = 0; i < segment.length; i++)
                 segment[i] = signal[loopStart + i % loopLength];
             return segment;
         }
-        return null;
+        return new double [0];
     }
 
 
@@ -320,7 +354,7 @@ public final class PitchDetector
         int last = frames - 1;
         while (last > loudest && levels[last] < levels[loudest] / 10000)
             last--;
-        final int segmentStart = Math.min (start + (loudest + 3) * frameLength, Math.max (start, stop - MINIMUM_SEGMENT_FRAMES));
+        final int segmentStart = Math.clamp (start + (loudest + 3L) * frameLength, start, Math.max (start, stop - MINIMUM_SEGMENT_FRAMES));
         // A sound which is still loud in the last frame lasts until the end, also the rest which is
         // shorter than a frame
         final int segmentStop = Math.min (last == frames - 1 ? stop : Math.min (start + (last + 1) * frameLength, stop), segmentStart + maximumLength);
@@ -573,7 +607,7 @@ public final class PitchDetector
                     candidates.add (Double.valueOf (candidate));
             }
         }
-        Collections.sort (candidates, Collections.reverseOrder ());
+        candidates.sort (Collections.reverseOrder ());
 
         final double [] result = new double [candidates.size ()];
         int size = 0;
@@ -685,7 +719,8 @@ public final class PitchDetector
     private static void transform (final double [] real, final double [] imaginary)
     {
         final int size = real.length;
-        for (int i = 1, j = 0; i < size; i++)
+        int j = 0;
+        for (int i = 1; i < size; i++)
         {
             int bit = size >> 1;
             for (; (j & bit) != 0; bit >>= 1)
@@ -801,7 +836,7 @@ public final class PitchDetector
     private static double median (final List<Double> values)
     {
         final List<Double> sorted = new ArrayList<> (values);
-        Collections.sort (sorted);
+        sorted.sort (null);
         final int middle = sorted.size () / 2;
         if (sorted.size () % 2 == 1)
             return sorted.get (middle).doubleValue ();

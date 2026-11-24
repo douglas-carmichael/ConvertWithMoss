@@ -988,7 +988,7 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
                 final AiffFile aiffFile = new AiffFile (sampleFile);
                 final AiffCommonChunk commonChunk = aiffFile.getCommonChunk ();
                 if (commonChunk != null && !commonChunk.isPCM ())
-                    throw new IOException (Functions.getMessage ("IDS_ERR_COMPRESSED_AIFF_FILE", sampleFile.getName (), commonChunk.getCompressionName (), commonChunk.getCompressionType ()));
+                    throw new IOException (commonChunk.createNotPCMMessage (sampleFile.getName ()));
 
                 return new AiffFileSampleData (sampleFile);
             }
@@ -1180,9 +1180,17 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
      */
     public static File findFile (final INotifier notifier, final File folder, final File previousFolder, final String fileName, final int levels, final String fileType)
     {
-        final File localFile = findLocalFile (notifier, folder, previousFolder, fileName, levels, fileType);
+        File localFile = findLocalFile (notifier, folder, previousFolder, fileName, levels, fileType);
         if (localFile.exists ())
             return localFile;
+
+        // Workaround for filenames with quotes which got replace with a dash on Windows
+        if (fileName.contains ("\""))
+        {
+            localFile = findLocalFile (notifier, folder, previousFolder, fileName.replace ('"', '_'), levels, fileType);
+            if (localFile.exists ())
+                return localFile;
+        }
 
         // The optimized method below does not search downwards in the start directory, therefore,
         // do this first

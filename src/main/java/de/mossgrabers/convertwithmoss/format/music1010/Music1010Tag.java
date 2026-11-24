@@ -96,6 +96,11 @@ public class Music1010Tag
     public static final String ATTR_SAMPLE_TRIGGER_TYPE   = "samtrigtype";
     /** The attribute for the choke group: 0 (no choke group), 1 and above (choke group). */
     public static final String ATTR_CHOKE_GROUP           = "chokegrp";
+    /**
+     * The attribute for the poly mode: 0 (Mono), 1 (Poly 2), 2 (Poly 4), 3 (Poly 6), 4 (Poly 8), 5
+     * (Poly X).
+     */
+    public static final String ATTR_POLY_MODE             = "polymode";
 
     /** The attribute for the sample pitch. */
     public static final String ATTR_PITCH                 = "pitch";
@@ -110,6 +115,19 @@ public class Music1010Tag
     public static final String ATTR_LOOP_END              = "loopend";
     /** The attribute for the loop fade amount. */
     public static final String ATTR_LOOP_FADE_AMOUNT      = "loopfadeamt";
+
+    /** The waveform of the low frequency oscillator. */
+    public static final String ATTR_LFO_WAVE              = "lfowave";
+    /** The rate of the low frequency oscillator. */
+    public static final String ATTR_LFO_RATE              = "lforate";
+    /** The depth of the low frequency oscillator. */
+    public static final String ATTR_LFO_AMOUNT            = "lfoamount";
+    /** Restart the low frequency oscillator on each note. */
+    public static final String ATTR_LFO_KEY_TRIGGER       = "lfokeytrig";
+    /** Synchronize the low frequency oscillator to the tempo. */
+    public static final String ATTR_LFO_BEAT_SYNC         = "lfobeatsync";
+    /** The tempo synchronized rate of the low frequency oscillator. */
+    public static final String ATTR_LFO_RATE_BEAT_SYNC    = "lforatebeatsync";
 
     // -----------------------------------------------------------
     // Bento specific

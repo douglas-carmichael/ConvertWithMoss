@@ -28,12 +28,14 @@ import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.file.AudioFileUtils;
 import de.mossgrabers.convertwithmoss.file.wav.WaveFile;
+import de.mossgrabers.convertwithmoss.format.emu.EmuLfoModulation;
 
 
 /**
@@ -66,6 +68,7 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         byte [] pcm;
         int     sampleRate;
         boolean hasLoop;
+        boolean loopInRelease;
         int     loopStart;
         int     loopEnd;
     }
@@ -248,6 +251,7 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         // The loop is a property of the sample in this format. Backwards loops cannot be
         // expressed; an alternating loop is written as a forward loop
         boolean hasLoop = false;
+        boolean loopInRelease = false;
         int loopStart = 0;
         int loopEnd = 0;
         for (final ISampleLoop loop: zone.getLoops ())
@@ -256,6 +260,7 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
                 loopStart = Math.clamp (loop.getStart (), 0, numFrames - 1);
                 loopEnd = Math.clamp (loop.getEnd (), loopStart + 1, numFrames);
                 hasLoop = true;
+                loopInRelease = !loop.isLoopUntilRelease ();
                 break;
             }
 
@@ -263,7 +268,7 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
 
         // Re-use an already written sample with identical content and parameters, e.g. when the
         // same sample is mapped to several key ranges or velocity layers
-        final Object contentKey = List.of (ByteBuffer.wrap (pcm), Integer.valueOf (sampleRate), Boolean.valueOf (hasLoop), Integer.valueOf (loopStart), Integer.valueOf (loopEnd), Integer.valueOf (rootKey));
+        final Object contentKey = List.of (ByteBuffer.wrap (pcm), Integer.valueOf (sampleRate), Boolean.valueOf (hasLoop), Boolean.valueOf (loopInRelease), Integer.valueOf (loopStart), Integer.valueOf (loopEnd), Integer.valueOf (rootKey));
         final Integer existingIndex = sampleIndicesByContent.get (contentKey);
         if (existingIndex != null)
             return existingIndex.intValue ();
@@ -282,6 +287,7 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         sample.pcm = pcm;
         sample.sampleRate = sampleRate;
         sample.hasLoop = hasLoop;
+        sample.loopInRelease = loopInRelease;
         sample.loopStart = loopStart;
         sample.loopEnd = loopEnd;
         samples.add (sample);
@@ -383,6 +389,8 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         // The modulation cord table: start from the EOS factory default cord set (required for
         // non-transpose voices to be recognized) and set the depths of the used routings
         System.arraycopy (Emulator4Constants.MOD_CORD_TEMPLATE, 0, voice, Emulator4Constants.VOICE_MOD_OFFSET, Emulator4Constants.MOD_CORD_TEMPLATE.length);
+        writePitchModulation (voice, zone);
+        writeLfos (voice, zone);
         final double velocityDepth = zone.getAmplitudeVelocityModulator ().getDepth ();
         voice[Emulator4Constants.VOICE_MOD_OFFSET + Emulator4Constants.MOD_VELOCITY_AMOUNT] = (byte) Math.clamp (Math.round (velocityDepth * 127), 0, 127);
         if (filterEnvelopeDepth != 0)
@@ -402,6 +410,92 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         voice[entryOffset + 14] = (byte) Math.clamp (zone.getKeyRoot () < 0 ? keyLow : zone.getKeyRoot (), 0, 127);
 
         return voice;
+    }
+
+
+    /**
+     * Write the pitch bend range and the pitch envelope of a zone. The bend range is the amount of
+     * the default cord from the pitch wheel to the pitch, which bends up and down by the same
+     * range; the larger one of the two ranges of the zone is used. The pitch envelope is the
+     * auxiliary envelope with a new cord into the pitch behind the default cord set.
+     *
+     * @param voice The voice block, which already contains the default cord set
+     * @param zone The zone
+     */
+    private static void writePitchModulation (final byte [] voice, final ISampleZone zone)
+    {
+        final int modOffset = Emulator4Constants.VOICE_MOD_OFFSET;
+        final int bendCents = Math.max (Math.abs (zone.getBendUp ()), Math.abs (zone.getBendDown ()));
+        voice[modOffset + Emulator4Constants.MOD_PITCH_WHEEL_AMOUNT] = (byte) Math.clamp (Math.round (bendCents / Emulator4Constants.FULL_PITCH_CENTS * 127), 0, 127);
+
+        final IEnvelopeModulator modulator = zone.getPitchEnvelopeModulator ();
+        final int amount = Math.clamp (Math.round (modulator.getDepth () * IEnvelope.MAX_ENVELOPE_DEPTH / Emulator4Constants.FULL_PITCH_CENTS * 127), -127, 127);
+        if (amount == 0)
+            return;
+        writeModulationEnvelope (voice, Emulator4Constants.VOICE_PZT_OFFSET + Emulator4Constants.PZT_AUX_ENVELOPE, modulator.getSource ());
+        for (int slot = 0; slot < Emulator4Constants.NUM_MOD_CORDS; slot++)
+        {
+            final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
+            if (voice[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] == 0 && voice[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] == 0)
+            {
+                voice[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] = (byte) Emulator4Constants.MOD_SOURCE_AUX_ENV_FIRST;
+                voice[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] = (byte) Emulator4Constants.MOD_DEST_PITCH;
+                voice[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] = (byte) amount;
+                return;
+            }
+        }
+    }
+
+
+    /**
+     * Write the LFOs of a zone: the default cord from LFO 1 to the pitch carries the vibrato, new
+     * cords behind the default cord set route the tremolo and the cutoff LFO. The settings of the
+     * used LFOs are written into the primary zone table.
+     *
+     * @param voice The voice block, which already contains the default cord set
+     * @param zone The zone
+     */
+    private static void writeLfos (final byte [] voice, final ISampleZone zone)
+    {
+        final int modOffset = Emulator4Constants.VOICE_MOD_OFFSET;
+        final List<EmuLfoModulation.Cord> cords = new ArrayList<> ();
+        for (int slot = 0; slot < Emulator4Constants.NUM_MOD_CORDS; slot++)
+        {
+            final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
+            final int source = voice[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] & 0xFF;
+            final int destination = voice[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] & 0xFF;
+            if (source == 0 && destination == 0)
+                break;
+            cords.add (new EmuLfoModulation.Cord (source, destination, voice[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] / 127.0));
+        }
+
+        final ILfo [] lfos = EmuLfoModulation.createLfos (zone, cords, Emulator4Constants.NUM_MOD_CORDS);
+        for (int slot = 0; slot < cords.size (); slot++)
+        {
+            final EmuLfoModulation.Cord cord = cords.get (slot);
+            final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
+            voice[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] = (byte) cord.source ();
+            voice[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] = (byte) cord.destination ();
+            voice[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] = (byte) Math.clamp (Math.round (cord.amount () * 127), -127, 127);
+        }
+
+        final int [] lfoOffsets =
+        {
+            Emulator4Constants.VOICE_PZT_OFFSET + Emulator4Constants.PZT_LFO1,
+            Emulator4Constants.VOICE_PZT_OFFSET + Emulator4Constants.PZT_LFO2
+        };
+        for (int i = 0; i < lfos.length; i++)
+        {
+            final ILfo lfo = lfos[i];
+            if (lfo == null)
+                continue;
+            final int offset = lfoOffsets[i];
+            voice[offset + Emulator4Constants.LFO_RATE] = (byte) EmuLfoModulation.rateToEosValue (EmuLfoModulation.getRate (lfo));
+            voice[offset + Emulator4Constants.LFO_SHAPE] = (byte) EmuLfoModulation.fromWaveform (lfo.getWaveform ());
+            voice[offset + Emulator4Constants.LFO_DELAY] = (byte) EmuLfoModulation.delayToEosValue (lfo.getDelay ());
+            voice[offset + Emulator4Constants.LFO_VARIATION] = 0;
+            voice[offset + Emulator4Constants.LFO_FREE_RUN] = (byte) (lfo.isKeySync () ? 0 : 1);
+        }
     }
 
 
@@ -458,28 +552,40 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         if (depth == 0)
             return 0;
 
-        final IEnvelope envelope = modulator.getSource ();
-        final int offset = Emulator4Constants.VOICE_PZT_OFFSET;
+        writeModulationEnvelope (voice, Emulator4Constants.VOICE_PZT_OFFSET + Emulator4Constants.PZT_FILTER_ENVELOPE, modulator.getSource ());
+        return Math.clamp (depth, -1, 1);
+    }
+
+
+    /**
+     * Write the shape of a filter or auxiliary envelope into the primary zone table of a voice. The
+     * envelope is always stored at full scale; its depth and direction is the amount of the cord
+     * which routes it.
+     *
+     * @param voice The voice block
+     * @param offset The offset of the envelope in the voice block
+     * @param envelope The envelope
+     */
+    private static void writeModulationEnvelope (final byte [] voice, final int offset, final IEnvelope envelope)
+    {
         final double sustainLevel = envelope.getSustainLevel ();
         final int sustain = sustainLevel < 0 ? 127 : (int) Math.clamp (Math.round (sustainLevel * 127), 0, 127);
         final double attackTime = envelope.getAttackTime ();
         final double decayTime = envelope.getDecayTime ();
         final double releaseTime = envelope.getReleaseTime ();
 
-        voice[offset + 14] = (byte) (attackTime < 0 ? 0 : Emulator4Constants.envelopeTimeToRate (attackTime));
-        voice[offset + 15] = 127;
-        voice[offset + 16] = 0;
-        voice[offset + 17] = 127;
-        voice[offset + 18] = (byte) (decayTime < 0 ? 0 : Emulator4Constants.envelopeTimeToRate (decayTime));
-        voice[offset + 19] = (byte) sustain;
-        voice[offset + 20] = 0;
-        voice[offset + 21] = (byte) sustain;
-        voice[offset + 22] = (byte) (releaseTime < 0 ? Emulator4Constants.DEFAULT_RELEASE_RATE : Emulator4Constants.envelopeTimeToRate (releaseTime));
-        voice[offset + 23] = 0;
-        voice[offset + 24] = 0;
-        voice[offset + 25] = 0;
-
-        return Math.clamp (depth, -1, 1);
+        voice[offset] = (byte) (attackTime < 0 ? 0 : Emulator4Constants.envelopeTimeToRate (attackTime));
+        voice[offset + 1] = 127;
+        voice[offset + 2] = 0;
+        voice[offset + 3] = 127;
+        voice[offset + 4] = (byte) (decayTime < 0 ? 0 : Emulator4Constants.envelopeTimeToRate (decayTime));
+        voice[offset + 5] = (byte) sustain;
+        voice[offset + 6] = 0;
+        voice[offset + 7] = (byte) sustain;
+        voice[offset + 8] = (byte) (releaseTime < 0 ? Emulator4Constants.DEFAULT_RELEASE_RATE : Emulator4Constants.envelopeTimeToRate (releaseTime));
+        voice[offset + 9] = 0;
+        voice[offset + 10] = 0;
+        voice[offset + 11] = 0;
     }
 
 
@@ -589,7 +695,10 @@ public class Emulator4Creator extends AbstractCreator<Emulator4CreatorUI>
         // informational only - it is this signed offset in 1/64 semitones relative to the 44100 Hz
         // playback rate of the sampler
         Emulator4Constants.putU16LE (header, 58, Emulator4Constants.calculatePitchOffset (sample.sampleRate));
-        Emulator4Constants.putU16LE (header, 60, sample.hasLoop ? Emulator4Constants.OPTIONS_MONO_LOOP : Emulator4Constants.OPTIONS_MONO);
+        int options = Emulator4Constants.OPTIONS_MONO;
+        if (sample.hasLoop)
+            options = Emulator4Constants.OPTIONS_MONO_LOOP | (sample.loopInRelease ? Emulator4Constants.OPTION_LOOP_IN_RELEASE : 0);
+        Emulator4Constants.putU16LE (header, 60, options);
         Emulator4Constants.putU32LE (header, 62, structSize);
         return header;
     }

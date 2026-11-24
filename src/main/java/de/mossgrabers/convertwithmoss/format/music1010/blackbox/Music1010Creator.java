@@ -29,6 +29,7 @@ import de.mossgrabers.convertwithmoss.core.model.IGroup;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.format.music1010.AbstractMusic1010Creator;
+import de.mossgrabers.convertwithmoss.format.music1010.Music1010PolyMode;
 import de.mossgrabers.convertwithmoss.format.music1010.Music1010Tag;
 import de.mossgrabers.tools.Pair;
 import de.mossgrabers.tools.XMLUtils;
@@ -99,7 +100,7 @@ public class Music1010Creator extends AbstractMusic1010Creator
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("loopmode", "0");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("loopmodes", "0");
         // Setup for modulation wheel!
-        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "0");
+        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "4");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lforate", "845");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfoamount", "0");
 
@@ -281,7 +282,7 @@ public class Music1010Creator extends AbstractMusic1010Creator
      */
     private Optional<String> createPreset (final List<IInstrumentSource> instrumentSources, final List<String> presetFolderNames, final boolean trim, final String subFolder, final boolean isPerformance) throws IOException
     {
-        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument ();
+        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument (1);
         if (sessionDocumentOpt.isEmpty ())
             return Optional.empty ();
         final Pair<Document, Element> sessionDocument = sessionDocumentOpt.get ();
@@ -322,7 +323,7 @@ public class Music1010Creator extends AbstractMusic1010Creator
 
             XMLUtils.getChildElementByName (slotElement, Music1010Tag.PARAMS).setAttribute (Music1010Tag.ATTR_MIDI_MODE, Integer.toString (midiChannel));
 
-            createModulators (document, slotElement, multisampleSource);
+            createVelocityModulators (document, slotElement, multisampleSource);
 
             // Create sample entries for all sample zones of all groups, adds workaround for silence
             // outside of range
@@ -381,7 +382,9 @@ public class Music1010Creator extends AbstractMusic1010Creator
             if (exclusiveGroup > 0)
                 paramsElement.setAttribute (Music1010Tag.ATTR_CHOKE_GROUP, Integer.toString (exclusiveGroup));
 
+            Music1010PolyMode.writePolyphony (paramsElement, multisampleSource);
             createFilter (paramsElement, multisampleSource);
+            createLfoModulators (document, slotElement, paramsElement, multisampleSource, true);
         }
 
         return this.createXMLString (document);

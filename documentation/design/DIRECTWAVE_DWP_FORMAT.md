@@ -5,32 +5,6 @@ DirectWave on FL Studio Desktop when a program is saved with the *Monolithic fil
 disabled. The same file is what FL Studio Mobile imports (packaged in one folder together
 with its WAV samples, optionally zipped).
 
-Sources of this specification:
-
-* A real DirectWave export (`Instrument.dwp`, 47307 bytes, 48 chromatic stereo samples,
-  FL Studio Desktop, published as a test fixture of the
-  [Dwp-Creator](https://github.com/jvksdigitalstudio/Dwp-Creator) project) which was
-  re-analyzed byte by byte for this implementation. The block-stream walk accounts for
-  every byte of the file (no gaps, no trailing data).
-* The block envelope layout documented by the Dwp-Creator project (verified against the
-  file). Note: that project documents the key-range bytes as low/root/high — the specimen
-  disproves this, see below.
-* The DirectWave manual (Automap file-name token syntax, see the detector fall-back).
-* The six factory programs of FL Studio Mobile (`FL Studio Mobile Factory Data/DirectWave
-  Samples`, version byte 0x25 instead of the 0x26 of the specimen above): all of them
-  tokenize completely, the preamble size rule and the zone mapping layout hold, and they
-  add data points marked below. Differences of the older version: 100 parameter slot
-  blocks instead of 99, and the bytes-per-frame field holds other values (see below).
-* 85 monolithic programs of a commercial library (version 0x26, 288 sample containers),
-  which pin down the embedded audio (see below).
-* The 26 DirectWave programs of the legacy patch pack of FL Studio
-  (`Data/Patches/Packs/Legacy`, version byte **0x24**). They are the only known files of
-  that version; its preamble is 4 bytes longer, so the block stream starts at 0x5E instead
-  of 0x5A. They also contain the only zones with an engaged filter found anywhere: 111
-  zones with a low-pass, which confirm the filter type encoding described below. Their
-  samples are WAV files with the Ogg Vorbis codec (format tag 0x674F), which the sample
-  loader of ConvertWithMoss cannot decode, so their audio is not converted.
-
 Everything below is little-endian.
 
 ## Overall layout
@@ -58,34 +32,34 @@ There are no absolute offsets anywhere; the format is purely sequential.
 
 Mostly opaque global settings, copied verbatim by the creator. Known/derived fields:
 
-| offset | type | value in specimen | meaning |
-|-------:|------|------------------:|---------|
-| 0x00 | char[4] | `DwPr` | magic |
-| 0x04 | u32 | 38 | version (38 = FL Studio 20.x specimen, 37 = FL Studio Mobile factory files) |
-| 0x08 | u32 | 6 | unknown |
-| 0x0C | u32 | 16 | unknown |
-| 0x24 | u32 | 1 | unknown (program count?) |
-| 0x28 | u32 | 47259 | **file size − 48** (verified in all seven specimens); patched by the creator |
-| 0x30 | u32 | 100 | unknown (a volume?) |
-| 0x34 | u32 | 30 | unknown |
-| 0x42 | f32 | 1.0 | unknown, probably the master volume (1.0 in five factory files, 0.83/0.45 elsewhere) |
-| 0x4A | u32 | 48 | **the number of sample containers** - verified in all seven specimens. DirectWave trusts this count: writing a wrong value crashes FL Studio with an access violation when the program is loaded (observed with FL Studio 2026 on macOS), so it must always match the number of 0x0003 blocks. |
+| offset | type    | value in specimen | meaning                  |
+|-------:|---------|------------------:|--------------------------|
+| 0x00   | char[4] | `DwPr`            | magic                    |
+| 0x04   | u32     | 38                | version (38 = FL Studio 20.x specimen, 37 = FL Studio Mobile factory files) |
+| 0x08   | u32     | 6                 | unknown                  |
+| 0x0C   | u32     | 16                | unknown                  |
+| 0x24   | u32     | 1                 | unknown (program count?) |
+| 0x28   | u32     | 47259             | **file size − 48** (verified in all seven specimens); patched by the creator |
+| 0x30   | u32     | 100               | unknown (a volume?)      |
+| 0x34   | u32     | 30                | unknown                  |
+| 0x42   | f32     | 1.0               | unknown, probably the master volume (1.0 in five factory files, 0.83/0.45 elsewhere) |
+| 0x4A   | u32     | 48                | **the number of sample containers** - verified in all seven specimens. DirectWave trusts this count: writing a wrong value crashes FL Studio with an access violation when the program is loaded (observed with FL Studio 2026 on macOS), so it must always match the number of 0x0003 blocks. |
 
 The remaining bytes are unknown and kept as-is from the factory files.
 
 ## Top-level blocks (in file order)
 
-| tag | count | length | content |
-|----:|------:|-------:|---------|
-| 0x0066 | 1 | n | instrument name (ASCII, no terminator) |
-| 0x0067 | 1 | n | path of the .dwp itself, single backslashes: `G:\5\Instrument.dwp` |
-| 0x0068 | 1 | 10 | zeroed (fixed size - it matching the name length in the first specimen was a coincidence) |
-| 0x0069 | 1 | 18 | `u16 0` and the four floats `0.75, 0.75, 0.5, 0.75` |
-| 0x006A | 1 | 17 | `u8 0` and the four floats `0.25, 0.5, 0.75, 0.25` |
-| 0x006B | 1 | 17 | `u8 0` and the four floats `0.25, 0.5, 0.25, 0.0` |
-| 0x006C | 2 | 20 | `u32 0` and the floats `0.1, 1.0, 0.0, 0.0` |
-| 0x006D | 4 | 4 | zeroed |
-| 0x006E | 100 | 13 | parameter slot: `u32 id, u8 0, f32 1.0, u32 0` with the ids 0..99 |
+| tag    | count | length | content |
+|-------:|------:|-------:|---------|
+| 0x0066 | 1     | n      | instrument name (ASCII, no terminator) |
+| 0x0067 | 1     | n      | path of the .dwp itself, single backslashes: `G:\5\Instrument.dwp` |
+| 0x0068 | 1     | 10     | zeroed (fixed size - it matching the name length in the first specimen was a coincidence) |
+| 0x0069 | 1     | 18     | `u16 0` and the four floats `0.75, 0.75, 0.5, 0.75` |
+| 0x006A | 1     | 17     | `u8 0` and the four floats `0.25, 0.5, 0.75, 0.25` |
+| 0x006B | 1     | 17     | `u8 0` and the four floats `0.25, 0.5, 0.25, 0.0` |
+| 0x006C | 2     | 20     | `u32 0` and the floats `0.1, 1.0, 0.0, 0.0` |
+| 0x006D | 4     | 4      | zeroed |
+| 0x006E | 100   | 13     | parameter slot: `u32 id, u8 0, f32 1.0, u32 0` with the ids 0..99 |
 
 The blocks 0x0069 to 0x006C are **program parameters, not metadata** - all 117 available
 programs of all three format versions carry exactly the payloads above (the version 0x24
@@ -99,27 +73,81 @@ but does not sound like its source; that was how the values were found.
 
 The payload is a nested block stream with the same envelope. Blocks in order:
 
-| tag | length | content |
-|----:|-------:|---------|
-| 0x01F4 | 25 | zone mapping, see below |
-| 0x01F5 | n | sample name without extension, e.g. `Instrument_C3_127` |
-| 0x01F6 | n | sample path, single backslashes: `D:\Instrument\Instrument_C3_127.wav` |
-| 0x01F7 | 40 | audio format, see below |
-| 0x01F8 | 8 | `f32 0.5, u8 0, u8 0, u8 100, u8 0` (identical in all seven specimens) |
-| 0x01F9 | 14 | opaque parameters (zeroed in the 0x26 specimen; `0, 0.5, 0.5, 1.0` floats in the factory files) |
-| 0x01FA | 48 | opaque parameters (factory: `0.5, 0.5, 0.5, 1.0` floats then zeros; the 0x26 specimen instead holds zeros, 1.0 at +12 and what looks like uninitialized heap noise) |
-| 0x01FB | 20 | **filter 1 / filter 2** (twice), see below |
-| 0x01FC | 2 | zeroed |
-| 0x01FD | 16 | **the amplitude envelope**: 4 floats attack, decay, sustain, release (see below) |
+| tag    | length | content |
+|-------:|-------:|---------|
+| 0x01F4 | 25     | zone mapping, see below |
+| 0x01F5 | n      | sample name without extension, e.g. `Instrument_C3_127` |
+| 0x01F6 | n      | sample path, single backslashes: `D:\Instrument\Instrument_C3_127.wav` |
+| 0x01F7 | 40     | audio format, see below |
+| 0x01F8 | 8      | `f32 0.5, s8 semitones, s8 fine (cents), u8 key tracking, u8 0` - the tuning of the zone, see below |
+| 0x01F9 | 14     | opaque parameters (zeroed in the 0x26 specimen; `0, 0.5, 0.5, 1.0` floats in the factory files) |
+| 0x01FA | 48     | opaque parameters (factory: `0.5, 0.5, 0.5, 1.0` floats then zeros; the 0x26 specimen instead holds zeros, 1.0 at +12 and what looks like uninitialized heap noise) |
+| 0x01FB | 20     | **filter 1 / filter 2** (twice), see below |
+| 0x01FC | 2      | zeroed |
+| 0x01FD | 16     | **the amplitude envelope**: 4 floats attack, decay, sustain, release (see below) |
 | 0x01FE-0x0201 | 9 | opaque parameters (one each) |
-| 0x0202 | 16 | opaque parameters (twice) |
-| 0x0203 | 20 | opaque, varies per program (twice) |
-| 0x0204 | 8 | 16 of them: `u16, u16, f32` triples, opaque parameters |
-| 0x0004 | 0 | container terminator |
+| 0x0202 | 16     | **Zone Env 1 / Zone Env 2** (twice): 4 floats attack, decay, sustain, release (see below) |
+| 0x0203 | 20     | opaque, varies per program (twice) |
+| 0x0204 | 8      | 16 of them: `u16, u16, f32` triples, opaque parameters |
+| 0x0004 | 0      | container terminator |
 
 The creator copies all opaque blocks verbatim from the first sample container of the
 factory 'Nylon Guitar' program, so written files stay inside the byte patterns of the six
 known-good Image-Line files.
+
+### Zone tuning (0x01F8, 8 bytes)
+
+```
+f32 0.5      (unknown)
+s8  semitones  (the 'Semi' column of the zone list)
+s8  fine       (the 'Fine' column, in cents)
+u8  key track  (the 'K-Trk' column in percent, 100 in all zones of the factory programs)
+u8  0
+```
+
+Decoded from a probe made in FL Studio 2026 (*Testdateien/FL Studio Directwave/probe_tune.fst*):
+four zones with the same sample, one untouched, one with Fine -50, one with Fine +50 and one with
+Semi +12. The only block which differs between the zones is 0x01F8: bytes 4/5 are `00 00`,
+`00 CE`, `00 32` and `0C 00`. The probe is a channel state of FL Studio (*Save channel state
+as...*), since the DirectWave Player of the trial version cannot save programs; the state holds
+the same block stream as a DWP file, without the `DwPr` preamble, followed by the audio.
+A zone with K-Trk set to 50 stores 0x32 in byte 6. The detector reads it as the key tracking of
+the zone, the creator writes it.
+
+### Pitch envelope (Zone Env 1 routed to Voice Pitch)
+
+A zone envelope only has an effect when a matrix slot routes it to a target: source 9 is Zone
+Env 1 (10 is Zone Env 2), target 1 is Voice Pitch. The first 0x0202 block is Zone Env 1, the
+second one Zone Env 2. Their four floats are the attack, decay, sustain and release knob
+positions in the same order as the amplitude envelope.
+
+Decoded the other way round: probe programs were written with the workspace generator (the
+'undertale' program with absolute sample paths, Zone Env 1 and the matrix slot set in all
+zones), opened in the DirectWave Player of FL Studio 2026, a C5 note was rendered (*Export* >
+WAV) and the pitch of the rendering was measured by autocorrelation against the 261.7 Hz of
+the untreated sample. Files: *Testdateien/FL Studio Directwave/probe_pitchenv\*.dwp* and
+*render_pitchenv\*.wav*.
+
+| Probe | Zone Env 1 (A, D, S, R) | Amount | Measured |
+|-------|-------------------------|--------|----------|
+| probe_pitchenv | 0.3, 0.3, 0, 0.3 | 1.0 | rises to +1200 cent within 0.045 s, back to 0 at 0.155 s |
+| probe_pitchenv25 | 0.5, 0.5, 0.5, 0.3 | 0.25 | falls to -287 cent at 0.6 s, holds -75 cent |
+| probe_pitchenv_s08 | 0, 0.4, 0.8, 0.3 | 0.25 | starts at about -300 cent, holds -192 cent from 0.1 s |
+
+* The amount follows the same law as for the LFOs: bipolar around 0.5, strength = cube of
+  twice the distance, 2400 cent at full strength. 0.25 is a strength of -0.125 = -300 cent.
+* The output of a zone envelope is the **square** of its level: a sustain knob of 0.5 holds
+  -300 x 0.25 = -75 cent, a sustain knob of 0.8 holds -300 x 0.64 = -192 cent (both exact).
+* DirectWave raises the pitch by at most one octave: the full positive strength of the first
+  probe (2400 cent) is cut off at +1200 cent.
+* The times roughly follow the knob law of the amplitude envelope (attack plus decay of the
+  first probe take 2 x 0.077 s), but the decay of the third probe settles faster than the
+  0.24 s of the law, presumably because the squared output approaches the sustain level
+  quicker. The times are therefore approximate.
+
+The detector reads a slot from Zone Env 1 or 2 to Voice Pitch as the pitch envelope of the zone
+(sustain level = knob squared), the creator writes the pitch envelope into Zone Env 1 (sustain
+knob = square root of the level) and adds the matrix slot.
 
 ### Zone mapping (0x01F4, 25 bytes)
 
@@ -471,9 +499,65 @@ modulation index measures 0.5996 against the 0.6063 of the reference. Measure th
 fitting a sinusoid to the envelope, not as its peak-to-peak swing - the release tail of a
 played note inflates the latter by several decibels.
 
+**A filter cutoff modulation (target 7, Fl1 Cutoff) moves the cutoff by 12800 cent at the full
+strength**, again with the cubic strength. Measured with a probe program: white noise through
+the low-pass filter at knob 0.5 with a resonance of 0.6, so that the cutoff shows as a peak in
+the spectrum, modulated by a square LFO at 0.2 Hz which holds each level for 2.5 seconds. The
+peak swings symmetrically around its unmodulated position (ca. 490 Hz):
+
+| amount | 0.6 | 0.7 | 0.75 | 0.8 | 0.9 / 1.0 | 0.25 |
+|---|---|---|---|---|---|---|
+| strength | 0.008 | 0.064 | 0.125 | 0.216 | 0.512 / 1.0 | -0.125 |
+| measured peaks | no visible swing | 302 / 780 Hz | 191 / 1198 Hz | 94 / 2349 Hz | fully open / silent | 1254 / 191 Hz |
+| octaves / strength | - | 10.7 | 10.6 | 10.7 | - | 10.9 |
+
+The amount below 0.5 inverts the LFO (its first level is the high one). Note that the
+unmodulated peak at knob 0.5 sits at ca. 490 Hz, not at the 949 Hz the 45 Hz to 20 kHz knob
+range predicts; a resonance peak is not necessarily the cutoff, therefore the knob range was
+left as it is, but it should be measured again.
+
 Both directions convert the two zone LFOs: LFO 1 to the pitch (vibrato) and LFO 2 to the
 gain (tremolo). A volume depth in decibels maps to the modulation index the same way the
-Decent Sampler support does it, `index = 1 - 10^(-dB/20)`.
+Decent Sampler support does it, `index = 1 - 10^(-dB/20)`. A filter cutoff LFO is read from
+either zone LFO; when writing, it shares the zone LFO of the pitch or of the volume if that
+one has the same waveform and rate, otherwise it takes an unused one, and it is dropped if both
+are in use with different settings.
+
+The modulation wheel dials in an LFO the way the FL Studio Mobile programs do it: a second
+slot routes the source *Mod Wheel* (3) to the target *Mod Amt* of the LFO slot, which is
+`32 + the index of the slot` (P1-1 is 32, P1-3 is 34). **The target numbering and that the
+modulation is added to the amount of the LFO slot are confirmed**: the FL Studio demo does not
+pass the modulation wheel to DirectWave at all (even a direct Mod Wheel to Voice Pitch slot
+does nothing), therefore a probe used the *Note Velocity* (2) as the source instead. Hard notes
+turned a vibrato slot at 0.5 into a vibrato, deepened one at 0.75 with a velocity slot at 1.0
+and made it shallower with one at 0.0, while the same slot aimed at 33 or 35 changed nothing.
+In FL Studio the wheel reaches the plug-in once CC1 is linked to *Omni - Mod Wheel (Wrapper)*.
+
+**How far the wheel moves the amount was then measured**: a probe routed a square LFO (0.2 Hz) to
+the pitch of a 220 Hz sine and the wheel to the Mod Amt of that slot, and was played with the
+wheel fully up. The swing matches when the **strength** of the wheel slot (the same cube law)
+times 0.5 is added to the **amount** of the LFO slot, which then goes through the cube law
+again:
+
+| LFO slot / wheel slot | 0.5 / 0.6 | 0.5 / 0.75 | 0.5 / 0.9 | 0.5 / 0.25 | 0.75 / 0.75 | 0.75 / 0.25 |
+|---|---|---|---|---|---|---|
+| resulting amount | 0.504 | 0.5625 | 0.756 | 0.4375 | 0.8125 | 0.6875 |
+| predicted swing | 0 ct | ±5 ct | ±322 ct | ±5 ct (inverted) | ±593 ct | ±124 ct |
+| measured swing | 0 ct | ±5 ct | ±342 ct | ±5 ct (inverted) | ±593 ct | ±124 ct |
+
+So the 0.75 of the Mobile programs only adds 0.0625 to the amount. The two extreme combinations
+0.5 / 1.0 and 0.5 / 0.0 (resulting amounts 1.0 and 0.0, predicted ±2400 cent) both measured
+**±1200 cent** - either the pitch modulation is limited to one octave or the resulting amount is
+limited; this was not investigated further (the pitch law above was only measured up to the
+strength 0.512).
+
+The end point with the wheel fully up is right, but **the way there is not linear**: the wheel
+moves the amount of the LFO slot linearly and the cube law is applied afterwards, so with an LFO
+slot at 0.5 the depth grows with the cube of the wheel position - half-way up gives only about an
+eighth of the full depth and most of the change happens in the last quarter of the travel. This
+is how the plug-in works and cannot be compensated in the program: the amount of the wheel slot
+only sets the end point, two wheel slots are summed before the cube law as well, and a base
+depth on the LFO slot would soften the curve but keep the LFO audible with the wheel down.
 
 ## Two crashes, one lesson
 

@@ -4,20 +4,12 @@
 
 package de.mossgrabers.convertwithmoss.format.akai.akp.riff;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-
-import de.mossgrabers.convertwithmoss.exception.ParseException;
-import de.mossgrabers.convertwithmoss.file.riff.AbstractSpecificRIFFChunk;
-import de.mossgrabers.convertwithmoss.file.riff.RawRIFFChunk;
-
-
 /**
  * A S5000/S6000 output chunk.
  *
  * @author Jürgen Moßgraber
  */
-public class AkpOutput extends AbstractSpecificRIFFChunk
+public class AkpOutput extends AbstractAkpChunk
 {
     /** The length of the Output structure. */
     private static final int LENGTH_OUT          = 8;
@@ -36,7 +28,7 @@ public class AkpOutput extends AbstractSpecificRIFFChunk
      */
     public AkpOutput ()
     {
-        super (AkpRiffChunkId.OUT_ID, LENGTH_OUT);
+        super (AkpRiffChunkId.OUT_ID, LENGTH_OUT, 1);
     }
 
 
@@ -54,18 +46,51 @@ public class AkpOutput extends AbstractSpecificRIFFChunk
     /**
      * Set the loudness.
      *
-     * @param loudness The loudness
+     * @param loudness The loudness in the range of [0..100]
      */
-    public void setProgramNumber (final int loudness)
+    public void setLoudness (final int loudness)
     {
         this.loudness = loudness;
     }
 
 
     /**
-     * Get the panning modulation 1.
+     * Get the amplitude modulation 1 amount.
      *
-     * @return The panning modulation
+     * @return The amplitude modulation amount in the range of [-100..100]
+     */
+    public int getAmpMod1 ()
+    {
+        return this.ampMod1;
+    }
+
+
+    /**
+     * Get the amplitude modulation 2 amount.
+     *
+     * @return The amplitude modulation amount in the range of [-100..100]
+     */
+    public int getAmpMod2 ()
+    {
+        return this.ampMod2;
+    }
+
+
+    /**
+     * Set the amount of the amplitude modulation 2 in the range of [-100..100].
+     *
+     * @param ampMod2 The amount of the amplitude modulation 2 in the range of [-100..100]
+     */
+    public void setAmpMod2 (final int ampMod2)
+    {
+        this.ampMod2 = ampMod2;
+    }
+
+
+    /**
+     * Get the panning modulation 1 amount.
+     *
+     * @return The panning modulation amount in the range of [-100..100]
      */
     public int getPanMod1 ()
     {
@@ -74,9 +99,9 @@ public class AkpOutput extends AbstractSpecificRIFFChunk
 
 
     /**
-     * Get the panning modulation 2.
+     * Get the panning modulation 2 amount.
      *
-     * @return The panning modulation
+     * @return The panning modulation amount in the range of [-100..100]
      */
     public int getPanMod2 ()
     {
@@ -85,9 +110,9 @@ public class AkpOutput extends AbstractSpecificRIFFChunk
 
 
     /**
-     * Get the panning modulation 3.
+     * Get the panning modulation 3 amount.
      *
-     * @return The panning modulation
+     * @return The panning modulation amount in the range of [-100..100]
      */
     public int getPanMod3 ()
     {
@@ -98,7 +123,7 @@ public class AkpOutput extends AbstractSpecificRIFFChunk
     /**
      * Get the velocity sensitivity.
      *
-     * @return The velocity sensitivity
+     * @return The velocity sensitivity in the range of [-100..100]
      */
     public int getVelocitySensitivity ()
     {
@@ -107,50 +132,42 @@ public class AkpOutput extends AbstractSpecificRIFFChunk
 
 
     /**
-     * Reads the data from a chunk.
+     * Set the velocity sensitivity in the range of [-100..100].
      *
-     * @param chunk The chunk to read
-     * @throws ParseException Could not read the data
+     * @param velocitySensitivity The velocity sensitivity in the range of [-100..100]
      */
-    public void read (final RawRIFFChunk chunk) throws ParseException
+    public void setVelocitySensitivity (final int velocitySensitivity)
     {
-        if (chunk.getSize () < LENGTH_OUT)
-            throw new ParseException ("Unexpected size of Output chunk: " + chunk.getSize ());
-
-        this.loudness = chunk.getByteAsUnsignedInt (1);
-        this.ampMod1 = chunk.getByteAsUnsignedInt (2);
-        this.ampMod2 = chunk.getByteAsUnsignedInt (3);
-        this.panMod1 = chunk.getByteAsUnsignedInt (4);
-        this.panMod2 = chunk.getByteAsUnsignedInt (5);
-        this.panMod3 = chunk.getByteAsUnsignedInt (6);
-        this.velocitySensitivity = chunk.getByteAsSignedInt (7);
-    }
-
-
-    /**
-     * Write the data to a stream.
-     *
-     * @param out The output stream to write to
-     * @throws IOException Could not write the data
-     */
-    public void write (final ByteArrayOutputStream out) throws IOException
-    {
-        out.write (0);
-        out.write (this.loudness);
-        out.write (this.ampMod1);
-        out.write (this.ampMod2);
-        out.write (this.panMod1);
-        out.write (this.panMod2);
-        out.write (this.panMod3);
-        out.write (this.velocitySensitivity);
+        this.velocitySensitivity = velocitySensitivity;
     }
 
 
     /** {@inheritDoc} */
     @Override
-    public String infoText ()
+    protected void readData (final byte [] data)
     {
-        // Not used
-        return "";
+        this.loudness = getUnsigned (data, 1);
+        // The specification states 0..100 for the modulation amounts but negative values are
+        // used as well
+        this.ampMod1 = getSigned (data, 2);
+        this.ampMod2 = getSigned (data, 3);
+        this.panMod1 = getSigned (data, 4);
+        this.panMod2 = getSigned (data, 5);
+        this.panMod3 = getSigned (data, 6);
+        this.velocitySensitivity = getSigned (data, 7);
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    protected void writeData (final byte [] data, final int targetVersion)
+    {
+        setByte (data, 1, this.loudness);
+        setByte (data, 2, this.ampMod1);
+        setByte (data, 3, this.ampMod2);
+        setByte (data, 4, this.panMod1);
+        setByte (data, 5, this.panMod2);
+        setByte (data, 6, this.panMod3);
+        setByte (data, 7, this.velocitySensitivity);
     }
 }

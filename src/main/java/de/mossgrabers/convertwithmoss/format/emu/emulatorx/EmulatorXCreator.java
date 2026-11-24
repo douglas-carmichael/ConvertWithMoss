@@ -27,6 +27,7 @@ import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
@@ -35,6 +36,7 @@ import de.mossgrabers.convertwithmoss.core.settings.EmptySettingsUI;
 import de.mossgrabers.convertwithmoss.file.AudioFileUtils;
 import de.mossgrabers.convertwithmoss.file.wav.WaveFile;
 import de.mossgrabers.convertwithmoss.format.TagDetector;
+import de.mossgrabers.convertwithmoss.format.emu.EmuLfoModulation;
 
 
 /**
@@ -152,12 +154,15 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
             }
 
             final List<byte []> voices = new ArrayList<> ();
+            boolean hasResonance = false;
             for (final IGroup group: multisampleSource.getNonEmptyGroups (true))
                 for (final ISampleZone zone: group.getSampleZones ())
                 {
                     final Sample sample = this.addSample (zone, samples, samplesByContent);
-                    if (sample != null)
-                        voices.add (createVoice (zone, sample.index));
+                    if (sample == null)
+                        continue;
+                    voices.add (createVoice (zone, sample.index));
+                    hasResonance |= getResonance (zone) > 0;
                 }
 
             if (voices.isEmpty ())
@@ -165,7 +170,7 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
                 this.notifier.logError ("IDS_EXB_NO_ZONES", multisampleSource.getName ());
                 continue;
             }
-            presets.add (createPreset (multisampleSource.getName (), multisampleSource.getMetadata ().getCategory (), voices));
+            presets.add (createPreset (multisampleSource.getName (), multisampleSource.getMetadata ().getCategory (), voices, hasResonance));
             presetNames.add (multisampleSource.getName ());
         }
 
@@ -357,10 +362,12 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
      * @param name The name of the preset
      * @param category The name of the category to set
      * @param voices The assembled voice chunks
+     * @param hasResonance True if a voice has a filter resonance, which is set with MIDI controller
+     *            B
      * @return The payload
      * @throws IOException Could not assemble the preset
      */
-    private static byte [] createPreset (final String name, final String category, final List<byte []> voices) throws IOException
+    private static byte [] createPreset (final String name, final String category, final List<byte []> voices, final boolean hasResonance) throws IOException
     {
         final byte [] header = new byte [EmulatorXConstants.PRESET_HEADER_SIZE];
         EmulatorXConstants.putU32BE (header, 0, EmulatorXConstants.VERSION_PRESET);
@@ -377,6 +384,10 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
         EmulatorXConstants.putU32BE (controllers, 0, EmulatorXConstants.VERSION_1);
         for (int i = 4; i < controllers.length; i++)
             controllers[i] = (byte) 0xFF;
+        // The resonance of the voices is the amount of their cord from controller B, which
+        // therefore starts fully up
+        if (hasResonance)
+            controllers[EmulatorXConstants.INITIAL_CONTROLLERS + EmulatorXConstants.CORD_SOURCE_MIDI_B - EmulatorXConstants.CORD_SOURCE_MIDI_A] = (byte) EmulatorXConstants.CONTROLLER_RANGE;
 
         final byte [] presetSettings = new byte [12];
         EmulatorXConstants.putU32BE (presetSettings, 0, EmulatorXConstants.VERSION_1);
@@ -428,10 +439,14 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
         out.write (EmulatorXChunk.create (EmulatorXConstants.OSCILLATOR_TAG, createOscillator (zone)));
         out.write (EmulatorXChunk.create (EmulatorXConstants.AMPLIFIER_TAG, createAmplifier (zone)));
         out.write (EmulatorXChunk.create (EmulatorXConstants.FILTER_TAG, createFilter (zone)));
-        out.write (EmulatorXChunk.createList (EmulatorXConstants.ENVELOPE_LIST_TYPE, List.of (createEnvelope (zone.getAmplitudeEnvelopeModulator ().getSource ()), createEnvelope (getFilterEnvelope (zone)), createEnvelope (null))));
-        out.write (EmulatorXChunk.createList ("LFOL", createLFOs ()));
+        final IEnvelopeModulator pitchModulator = zone.getPitchEnvelopeModulator ();
+        final IEnvelope pitchEnvelope = pitchModulator.getDepth () == 0 ? null : pitchModulator.getSource ();
+        out.write (EmulatorXChunk.createList (EmulatorXConstants.ENVELOPE_LIST_TYPE, List.of (createEnvelope (zone.getAmplitudeEnvelopeModulator ().getSource ()), createEnvelope (getFilterEnvelope (zone)), createEnvelope (pitchEnvelope))));
+        final List<EmuLfoModulation.Cord> cords = createCords (zone);
+        final ILfo [] lfos = EmuLfoModulation.createLfos (zone, cords, EmulatorXConstants.VOICE_NUM_CORDS);
+        out.write (EmulatorXChunk.createList (EmulatorXConstants.LFO_LIST_TYPE, createLFOs (lfos)));
         out.write (EmulatorXChunk.createList ("FuGL", createFunctionGenerators ()));
-        out.write (EmulatorXChunk.createList (EmulatorXConstants.CORD_LIST_TYPE, createCords (zone)));
+        out.write (EmulatorXChunk.createList (EmulatorXConstants.CORD_LIST_TYPE, writeCords (cords)));
         out.write (EmulatorXChunk.createList (EmulatorXConstants.ZONE_LIST_TYPE, createZone (sampleIndex, zone)));
         return EmulatorXChunk.create (EmulatorXConstants.VOICE_TAG, out.toByteArray ());
     }
@@ -452,6 +467,8 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
         final int semitones = Math.clamp ((int) tuning, -128, 127);
         data[EmulatorXConstants.OSCILLATOR_COARSE_TUNE] = (byte) semitones;
         EmulatorXConstants.putFloatBE (data, EmulatorXConstants.OSCILLATOR_FINE_TUNE, EmulatorXConstants.quantizeFineTune ((tuning - semitones) * 100.0));
+        if (zone.getKeyTracking () == 0)
+            data[EmulatorXConstants.OSCILLATOR_FIXED_PITCH] = 1;
         return data;
     }
 
@@ -576,38 +593,83 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
 
     /**
      * Create the modulation cords of a voice, which are the defaults of the factory banks with the
-     * velocity to volume amount taken from the zone.
+     * velocity to volume amount, the filter envelope depth and the velocity to cutoff amount taken
+     * from the zone. The cutoff key tracking, the resonance and the pitch envelope get a cord of
+     * their own behind them.
      *
      * @param zone The zone
+     * @return The cords, the amounts in the range of -1..1
+     */
+    private static List<EmuLfoModulation.Cord> createCords (final ISampleZone zone)
+    {
+        final double velocityAmount = Math.clamp (zone.getAmplitudeVelocityModulator ().getDepth (), 0, 1);
+        final double cutoffAmount = getFilterEnvelopeDepth (zone);
+        final double cutoffVelocityAmount = getCutoffVelocityDepth (zone);
+        final List<EmuLfoModulation.Cord> cords = new ArrayList<> ();
+        for (final Cord cord: DEFAULT_CORDS)
+        {
+            double amount = cord.amount () / EmulatorXConstants.FULL_CORD_AMOUNT;
+            if (cord.source () == EmulatorXConstants.CORD_SOURCE_VELOCITY && cord.destination () == EmulatorXConstants.CORD_DEST_VOLUME)
+                amount = velocityAmount;
+            else if (cord.source () == EmulatorXConstants.CORD_SOURCE_FILTER_ENV2 && cord.destination () == EmulatorXConstants.CORD_DEST_CUTOFF)
+                amount = cutoffAmount;
+            else if (cord.source () == EmulatorXConstants.CORD_SOURCE_VELOCITY && cord.destination () == EmulatorXConstants.CORD_DEST_CUTOFF)
+                amount = cutoffVelocityAmount;
+            cords.add (new EmuLfoModulation.Cord (cord.source (), cord.destination (), amount));
+        }
+
+        final IFilter filter = zone.getFilter ().orElse (null);
+        if (filter != null && filter.getCutoffKeyTracking () != 0)
+            cords.add (new EmuLfoModulation.Cord (EmulatorXConstants.CORD_SOURCE_KEY, EmulatorXConstants.CORD_DEST_CUTOFF, Math.clamp (filter.getCutoffKeyTracking () / EmulatorXConstants.FULL_KEY_TRACKING, -1, 1)));
+        final double resonance = getResonance (zone);
+        if (resonance > 0)
+            cords.add (new EmuLfoModulation.Cord (EmulatorXConstants.CORD_SOURCE_MIDI_B, EmulatorXConstants.CORD_DEST_RESONANCE, resonance));
+        final double pitchEnvelopeDepth = zone.getPitchEnvelopeModulator ().getDepth ();
+        if (pitchEnvelopeDepth != 0)
+            cords.add (new EmuLfoModulation.Cord (EmulatorXConstants.CORD_SOURCE_AUX_FIRST, EmulatorXConstants.CORD_DEST_PITCH, Math.clamp (pitchEnvelopeDepth * IEnvelope.MAX_ENVELOPE_DEPTH / EmulatorXConstants.FULL_PITCH_CENTS, -1, 1)));
+        return cords;
+    }
+
+
+    /**
+     * Get the resonance of the filter of a zone.
+     *
+     * @param zone The zone
+     * @return The resonance in the range of 0..1, 0 if the zone has no filter which is written
+     */
+    private static double getResonance (final ISampleZone zone)
+    {
+        final Optional<IFilter> filterOpt = zone.getFilter ();
+        if (getFilterTypeCode (filterOpt) == EmulatorXConstants.FILTER_TYPE_BYPASS)
+            return 0;
+        return Math.clamp (filterOpt.get ().getResonance (), 0, 1);
+    }
+
+
+    /**
+     * Create the chunks of all modulation cords of a voice. The cords which are not used are
+     * written empty.
+     *
+     * @param cords The used cords
      * @return The complete chunks
      * @throws IOException Could not assemble the chunks
      */
-    private static List<byte []> createCords (final ISampleZone zone) throws IOException
+    private static List<byte []> writeCords (final List<EmuLfoModulation.Cord> cords) throws IOException
     {
-        final float velocityAmount = (float) (Math.clamp (zone.getAmplitudeVelocityModulator ().getDepth (), 0, 1) * EmulatorXConstants.FULL_CORD_AMOUNT);
-        final float cutoffAmount = (float) (getFilterEnvelopeDepth (zone) * EmulatorXConstants.FULL_CORD_AMOUNT);
-        final float cutoffVelocityAmount = (float) (getCutoffVelocityDepth (zone) * EmulatorXConstants.FULL_CORD_AMOUNT);
-        final List<byte []> cords = new ArrayList<> ();
+        final List<byte []> chunks = new ArrayList<> ();
         for (int i = 0; i < EmulatorXConstants.VOICE_NUM_CORDS; i++)
         {
             final byte [] data = createVersionedChunk (EmulatorXConstants.CORD_SIZE, EmulatorXConstants.VERSION_1);
-            if (i < DEFAULT_CORDS.size ())
+            if (i < cords.size ())
             {
-                final Cord cord = DEFAULT_CORDS.get (i);
+                final EmuLfoModulation.Cord cord = cords.get (i);
                 data[4] = (byte) cord.source ();
                 data[5] = (byte) cord.destination ();
-                float amount = cord.amount ();
-                if (cord.source () == EmulatorXConstants.CORD_SOURCE_VELOCITY && cord.destination () == EmulatorXConstants.CORD_DEST_VOLUME)
-                    amount = velocityAmount;
-                else if (cord.source () == EmulatorXConstants.CORD_SOURCE_FILTER_ENV2 && cord.destination () == EmulatorXConstants.CORD_DEST_CUTOFF)
-                    amount = cutoffAmount;
-                else if (cord.source () == EmulatorXConstants.CORD_SOURCE_VELOCITY && cord.destination () == EmulatorXConstants.CORD_DEST_CUTOFF)
-                    amount = cutoffVelocityAmount;
-                EmulatorXConstants.putFloatBE (data, 6, amount);
+                EmulatorXConstants.putFloatBE (data, 6, (float) (cord.amount () * EmulatorXConstants.FULL_CORD_AMOUNT));
             }
-            cords.add (EmulatorXChunk.create (EmulatorXConstants.CORD_TAG, data));
+            chunks.add (EmulatorXChunk.create (EmulatorXConstants.CORD_TAG, data));
         }
-        return cords;
+        return chunks;
     }
 
 
@@ -717,23 +779,34 @@ public class EmulatorXCreator extends AbstractCreator<EmptySettingsUI>
 
 
     /**
-     * Create the two default LFOs of a voice.
+     * Create the two LFOs of a voice. An unused LFO gets the default settings of the factory banks.
      *
+     * @param lfos The two LFOs, null for an unused one
      * @return The complete chunks
      * @throws IOException Could not assemble the chunks
      */
-    private static List<byte []> createLFOs () throws IOException
+    private static List<byte []> createLFOs (final ILfo [] lfos) throws IOException
     {
-        final List<byte []> lfos = new ArrayList<> ();
-        for (int i = 0; i < 2; i++)
+        final List<byte []> chunks = new ArrayList<> ();
+        for (final ILfo lfo: lfos)
         {
-            final byte [] data = createVersionedChunk (22, EmulatorXConstants.VERSION_2);
-            EmulatorXConstants.putFloatBE (data, 8, 8.1759f);
-            data[12] = 1;
-            data[13] = 1;
-            lfos.add (EmulatorXChunk.create ("E5LF", data));
+            final byte [] data = createVersionedChunk (EmulatorXConstants.LFO_SIZE, EmulatorXConstants.VERSION_2);
+            data[EmulatorXConstants.LFO_DIVISION] = 1;
+            if (lfo == null)
+            {
+                EmulatorXConstants.putFloatBE (data, EmulatorXConstants.LFO_RATE, 8.1759f);
+                data[EmulatorXConstants.LFO_SHAPE] = (byte) EmuLfoModulation.SHAPE_SINE;
+            }
+            else
+            {
+                EmulatorXConstants.putFloatBE (data, EmulatorXConstants.LFO_DELAY, (float) Math.max (0, lfo.getDelay ()));
+                EmulatorXConstants.putFloatBE (data, EmulatorXConstants.LFO_RATE, (float) EmuLfoModulation.getRate (lfo));
+                data[EmulatorXConstants.LFO_SHAPE] = (byte) EmuLfoModulation.fromWaveform (lfo.getWaveform ());
+                data[EmulatorXConstants.LFO_KEY_SYNC] = (byte) (lfo.isKeySync () ? 1 : 0);
+            }
+            chunks.add (EmulatorXChunk.create (EmulatorXConstants.LFO_TAG, data));
         }
-        return lfos;
+        return chunks;
     }
 
 

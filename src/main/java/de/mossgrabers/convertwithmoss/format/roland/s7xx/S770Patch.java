@@ -614,10 +614,10 @@ public class S770Patch
          */
         public LfoModulationSection (final InputStream input) throws IOException
         {
-            this.lfoRateCtrl = StreamUtils.readUnsigned8 (input);
-            this.lfoPitchCtrl = StreamUtils.readUnsigned8 (input);
-            this.lfoTvaDepth = StreamUtils.readUnsigned8 (input);
-            this.lfoTvfDepth = StreamUtils.readUnsigned8 (input);
+            this.lfoRateCtrl = StreamUtils.readSigned8 (input);
+            this.lfoPitchCtrl = StreamUtils.readSigned8 (input);
+            this.lfoTvaDepth = StreamUtils.readSigned8 (input);
+            this.lfoTvfDepth = StreamUtils.readSigned8 (input);
         }
 
 

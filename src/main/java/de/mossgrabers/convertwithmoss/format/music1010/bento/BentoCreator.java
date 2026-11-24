@@ -33,6 +33,7 @@ import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.format.music1010.AbstractMusic1010Creator;
+import de.mossgrabers.convertwithmoss.format.music1010.Music1010PolyMode;
 import de.mossgrabers.convertwithmoss.format.music1010.Music1010Tag;
 import de.mossgrabers.tools.Pair;
 import de.mossgrabers.tools.XMLUtils;
@@ -92,7 +93,7 @@ public class BentoCreator extends AbstractMusic1010Creator
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("multisammode", "1");
 
         // Setup for modulation wheel!
-        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "0");
+        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "4");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lforate", "845");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfoamount", "0");
 
@@ -256,7 +257,7 @@ public class BentoCreator extends AbstractMusic1010Creator
      */
     private Optional<String> createPreset (final List<IInstrumentSource> instrumentSources, final List<String> presetFolderNames, final boolean trim, final String subFolder, final boolean isPerformance) throws IOException
     {
-        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument ();
+        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument (2);
         if (sessionDocumentOpt.isEmpty ())
             return Optional.empty ();
         final Pair<Document, Element> sessionDocument = sessionDocumentOpt.get ();
@@ -294,7 +295,7 @@ public class BentoCreator extends AbstractMusic1010Creator
             final Element instElement = XMLUtils.addElement (document, trackElement, Music1010Tag.CELL);
             instElement.setAttribute (Music1010Tag.ATTR_TYPE, "saminst");
 
-            createModulators (document, instElement, multisampleSource);
+            createVelocityModulators (document, instElement, multisampleSource);
 
             // Create sample entries for all sample zones of all groups, adds workaround for silence
             // outside of range
@@ -324,6 +325,7 @@ public class BentoCreator extends AbstractMusic1010Creator
             for (final Map.Entry<String, String> entry: MULTISAMPLE_PARAM_ATTRIBUTES.entrySet ())
                 paramsElement.setAttribute (entry.getKey (), entry.getValue ());
             paramsElement.setAttribute (Music1010Tag.ATTR_INTERPOLATION_QUALITY, this.settingsConfiguration.isInterpolationQualityHigh () ? "1" : "0");
+            Music1010PolyMode.writePolyphony (paramsElement, multisampleSource);
 
             // Add amplitude envelope
             if (!groups.isEmpty ())
@@ -380,6 +382,7 @@ public class BentoCreator extends AbstractMusic1010Creator
                 paramsElement.setAttribute (Music1010Tag.ATTR_CHOKE_GROUP, Integer.toString (exclusiveGroup));
 
             createFilter (paramsElement, multisampleSource);
+            createLfoModulators (document, instElement, paramsElement, multisampleSource, false);
         }
 
         return this.createXMLString (document);

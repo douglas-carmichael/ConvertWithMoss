@@ -36,10 +36,13 @@ import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ILfoModulator;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultGroup;
 import de.mossgrabers.convertwithmoss.file.wav.DataChunk;
@@ -69,35 +72,35 @@ import de.mossgrabers.tools.XMLUtils;
  */
 public class DelugeCreator extends AbstractWavCreator<DelugeCreatorUI>
 {
-    private static final String  SYNTHS_FOLDER            = "SYNTHS";
-    private static final String  KITS_FOLDER              = "KITS";
-    private static final String  SAMPLES_FOLDER           = "SAMPLES";
+    private static final String    SYNTHS_FOLDER            = "SYNTHS";
+    private static final String    KITS_FOLDER              = "KITS";
+    private static final String    SAMPLES_FOLDER           = "SAMPLES";
 
     /** The Deluge's decay/release rate table tops out at about 5.9 seconds. */
-    private static final double  MAX_DELUGE_DECAY_SECONDS = 5.9;
+    private static final double    MAX_DELUGE_DECAY_SECONDS = 5.9;
 
     /** The Deluge's default kit master volume (unity gain). */
-    private static final int     DEFAULT_KIT_VOLUME       = 0x3504F334;
+    private static final int       DEFAULT_KIT_VOLUME       = 0x3504F334;
 
     /** The maximum number of drums in a kit (one per note from 36 up to 127). */
-    private static final int     MAX_KIT_DRUMS            = 92;
+    private static final int       MAX_KIT_DRUMS            = 92;
 
     /** Matches a "Kit &lt;number&gt;" occurrence (whole word) used to derive a short kit name. */
-    private static final Pattern KIT_NUMBER_PATTERN       = Pattern.compile ("(?i)\\bkit\\s*(\\d{1,4})");
+    private static final Pattern   KIT_NUMBER_PATTERN       = Pattern.compile ("(?i)\\bkit\\s*(\\d{1,4})");
     /**
      * Matches a name segment that carries no identity of its own - a bare "Kit NN", a date (6-8
      * digits) or a version ("v2") - so it can be skipped in favour of a more meaningful segment and
      * is never given a redundant number prefix.
      */
-    private static final Pattern REDUNDANT_SEGMENT        = Pattern.compile ("(?i)^(?:kit\\s*\\d{1,4}|\\d{6,8}|v(?:er|ersion)?\\.?\\s*\\d+)$");
+    private static final Pattern   REDUNDANT_SEGMENT        = Pattern.compile ("(?i)^(?:kit\\s*\\d{1,4}|\\d{6,8}|v(?:er|ersion)?\\.?\\s*\\d+)$");
     /**
      * Matches a trailing date (6-8 digits) or version ("v2") suffix, preceded by a separator, so it
      * can be stripped. A model number like "TR-808" or "R-50" is 1-4 digits and is never matched,
      * so it is preserved.
      */
-    private static final Pattern VERSION_DATE_SUFFIX      = Pattern.compile ("(?i)[\\s_-]+(?:v(?:er|ersion)?\\.?\\s*\\d+|\\d{6,8})$");
+    private static final Pattern   VERSION_DATE_SUFFIX      = Pattern.compile ("(?i)[\\s_-]+(?:v(?:er|ersion)?\\.?\\s*\\d+|\\d{6,8})$");
     /** Splits a name into segments on the common separators (surrounded by spaces). */
-    private static final Pattern NAME_SEPARATOR           = Pattern.compile ("\\s+[-/:|]\\s+");
+    private static final Pattern   NAME_SEPARATOR           = Pattern.compile ("\\s+[-/:|]\\s+");
 
     /** The source whose dual oscillator layout was calculated when it was checked. */
     private IMultisampleSource     checkedSource;
@@ -274,8 +277,8 @@ public class DelugeCreator extends AbstractWavCreator<DelugeCreatorUI>
 
 
     /**
-     * Get the dual oscillator layout of a source: the one which was calculated when the source
-     * was checked or otherwise a new one. The two channels of stereo recordings are combined into
+     * Get the dual oscillator layout of a source: the one which was calculated when the source was
+     * checked or otherwise a new one. The two channels of stereo recordings are combined into
      * stereo zones first, since one oscillator plays both.
      *
      * @param multisampleSource The multi-sample source
@@ -374,8 +377,8 @@ public class DelugeCreator extends AbstractWavCreator<DelugeCreatorUI>
 
     /**
      * Report a preset which is not written because it does not fit onto the two oscillators: more
-     * layers sound together on a note than they can play, or the attack times of two layers are
-     * too far apart for the one amplitude envelope which they share.
+     * layers sound together on a note than they can play, or the attack times of two layers are too
+     * far apart for the one amplitude envelope which they share.
      *
      * @param multisampleSource The multi-sample source
      * @param layout The layout of the source
@@ -449,8 +452,8 @@ public class DelugeCreator extends AbstractWavCreator<DelugeCreatorUI>
 
 
     /**
-     * Map zones onto the key map of a single oscillator: if several zones share the same upper
-     * key, only the one with the highest velocity is kept.
+     * Map zones onto the key map of a single oscillator: if several zones share the same upper key,
+     * only the one with the highest velocity is kept.
      *
      * @param zones The zones
      * @return The zones sorted by their upper key
@@ -1040,16 +1043,163 @@ public class DelugeCreator extends AbstractWavCreator<DelugeCreatorUI>
         // Filter
 
         writeFilter (document, defaultParams, firstZone.getFilter (), patchCables);
+
+        // ------------------------------------
+        // LFOs
+
+        writeLfos (document, soundElement, defaultParams, patchCables, firstZone);
+    }
+
+
+    /**
+     * Write the LFO modulators of the pitch, the volume and the filter cutoff as patch cables from
+     * the two LFOs of the Deluge. A modulator whose LFO restarts with each note uses the local LFO
+     * 2, a free running one the global LFO 1. Modulators with the same LFO settings share an LFO;
+     * if more than two different LFOs are needed, the further modulators use the LFO which matches
+     * their key sync setting. The modulation wheel controls the depth of a cable with a nested
+     * cable from the source 'y' (to which the firmware routes CC 1), which scales the depth by up
+     * to 2 with the wheel fully up - a modulation which is only applied by the wheel therefore
+     * starts at half of its depth.
+     *
+     * @param document The XML document
+     * @param soundElement The sound element
+     * @param defaultParams The default parameters element
+     * @param patchCables The patch cables element to add the modulations to
+     * @param zone The zone from which to take the LFO modulators
+     */
+    private static void writeLfos (final Document document, final Element soundElement, final Element defaultParams, final Element patchCables, final ISampleZone zone)
+    {
+        final ILfo [] lfos = new ILfo [2];
+
+        writeLfoCable (document, patchCables, lfos, zone.getPitchLfoModulator (), DelugeTag.DESTINATION_PITCH);
+        writeLfoCable (document, patchCables, lfos, zone.getAmplitudeLfoModulator (), DelugeTag.DESTINATION_VOLUME);
+
+        final Optional<IFilter> filter = zone.getFilter ();
+        if (filter.isPresent ())
+        {
+            final FilterType type = filter.get ().getType ();
+            if (type == FilterType.LOW_PASS || type == FilterType.HIGH_PASS)
+                writeLfoCable (document, patchCables, lfos, filter.get ().getCutoffLfoModulator (), type == FilterType.HIGH_PASS ? DelugeTag.HPF_FREQUENCY : DelugeTag.LPF_FREQUENCY);
+        }
+
+        for (int i = 0; i < lfos.length; i++)
+        {
+            if (lfos[i] == null)
+                continue;
+            final Element lfoElement = XMLUtils.addElement (document, soundElement, i == 0 ? DelugeTag.LFO1 : DelugeTag.LFO2);
+            XMLUtils.addTextElement (document, lfoElement, DelugeTag.TYPE, getLfoType (lfos[i].getWaveform ()));
+            if (i == 0)
+                XMLUtils.addTextElement (document, lfoElement, DelugeTag.SYNC_LEVEL, "0");
+            XMLUtils.addTextElement (document, defaultParams, i == 0 ? DelugeTag.LFO1_RATE : DelugeTag.LFO2_RATE, DelugeValues.formatHex (DelugeValues.hertzToLfoRate (lfos[i].getRate ())));
+        }
+    }
+
+
+    /**
+     * Write the patch cable of one LFO modulator if it is active.
+     *
+     * @param document The XML document
+     * @param patchCables The patch cables element to add the cable to
+     * @param lfos The LFOs which are already used by other cables, index 0 is LFO 1 and index 1 is
+     *            LFO 2
+     * @param modulator The LFO modulator
+     * @param destination The destination of the cable
+     */
+    private static void writeLfoCable (final Document document, final Element patchCables, final ILfo [] lfos, final ILfoModulator modulator, final String destination)
+    {
+        if (!modulator.isActive ())
+            return;
+
+        final ILfo lfo = modulator.getSource ();
+        final int index = getLfoIndex (lfos, lfo);
+        if (lfos[index] == null)
+            lfos[index] = lfo;
+
+        double depth = modulator.getDepth ();
+        final double modWheelDepth = modulator.getDepthModWheelModulator ().getDepth ();
+        int modWheelAmount = 0;
+        if (modWheelDepth != 0)
+            if (depth == 0)
+            {
+                depth = modWheelDepth / 2.0;
+                modWheelAmount = DelugeValues.PATCH_CABLE_FULL;
+            }
+            else
+                modWheelAmount = (int) Math.round (Math.clamp (modWheelDepth / depth, -1.0, 1.0) * DelugeValues.PATCH_CABLE_FULL);
+
+        // There is no falling saw-tooth, a rising one with an inverted depth is identical
+        if (lfos[index].getWaveform () == LfoWaveform.SAWTOOTH_DOWN)
+            depth = -depth;
+
+        final int amount;
+        if (DelugeTag.DESTINATION_PITCH.equals (destination))
+            amount = DelugeValues.centsToPitchAmount (depth * IEnvelope.MAX_ENVELOPE_DEPTH);
+        else if (DelugeTag.DESTINATION_VOLUME.equals (destination))
+            amount = DelugeValues.dbToVolumeAmount (depth * ILfoModulator.MAX_VOLUME_DEPTH);
+        else
+            amount = DelugeValues.centsToCutoffAmount (depth * IEnvelope.MAX_ENVELOPE_DEPTH);
+        if (amount == 0)
+            return;
+
+        final Element patchCable = createPatchCable (document, patchCables, index == 0 ? DelugeTag.SOURCE_LFO1 : DelugeTag.SOURCE_LFO2, destination, amount);
+        if (modWheelAmount != 0)
+        {
+            final Element depthControlledBy = XMLUtils.addElement (document, patchCable, DelugeTag.DEPTH_CONTROLLED_BY);
+            final Element modWheelCable = XMLUtils.addElement (document, depthControlledBy, DelugeTag.PATCH_CABLE);
+            XMLUtils.addTextElement (document, modWheelCable, DelugeTag.SOURCE, DelugeTag.SOURCE_Y);
+            XMLUtils.addTextElement (document, modWheelCable, DelugeTag.AMOUNT, DelugeValues.formatHex (modWheelAmount));
+        }
+    }
+
+
+    /**
+     * Get the index of the Deluge LFO to use for an LFO: an LFO with the same settings if one is
+     * already used, otherwise the free LFO which matches the key sync setting (index 1 for the
+     * local LFO 2 which restarts with each note), otherwise the other free one. If both are already
+     * used with different settings, the one which matches the key sync setting is shared.
+     *
+     * @param lfos The LFOs which are already used, index 0 is LFO 1 and index 1 is LFO 2
+     * @param lfo The LFO to place
+     * @return The index of the LFO to use
+     */
+    private static int getLfoIndex (final ILfo [] lfos, final ILfo lfo)
+    {
+        for (int i = 0; i < lfos.length; i++)
+            if (lfos[i] != null && lfos[i].getWaveform () == lfo.getWaveform () && Math.abs (lfos[i].getRate () - lfo.getRate ()) < 0.001 && lfos[i].isKeySync () == lfo.isKeySync ())
+                return i;
+        final int preferred = lfo.isKeySync () ? 1 : 0;
+        if (lfos[preferred] == null || lfos[1 - preferred] != null)
+            return preferred;
+        return 1 - preferred;
+    }
+
+
+    /**
+     * Get the Deluge LFO type of a wave form.
+     *
+     * @param waveform The wave form
+     * @return The LFO type
+     */
+    private static String getLfoType (final LfoWaveform waveform)
+    {
+        return switch (waveform)
+        {
+            case SINE -> DelugeTag.LFO_TYPE_SINE;
+            case SQUARE -> DelugeTag.LFO_TYPE_SQUARE;
+            case SAWTOOTH_UP, SAWTOOTH_DOWN -> DelugeTag.LFO_TYPE_SAW;
+            case RANDOM -> DelugeTag.LFO_TYPE_SAMPLE_AND_HOLD;
+            default -> DelugeTag.LFO_TYPE_TRIANGLE;
+        };
     }
 
 
     /**
      * Get the volumes of the two oscillators. A single sample oscillator plays at the full volume
-     * and the second oscillator is silent. Two oscillators share the amplitude of one oscillator
-     * at full volume, so that the layers which sound together cannot exceed it - two equally loud
+     * and the second oscillator is silent. Two oscillators share the amplitude of one oscillator at
+     * full volume, so that the layers which sound together cannot exceed it - two equally loud
      * layers play at half of the amplitude (-6 dB) each - and keep their balance: if the zones of
-     * one oscillator are quieter in the source than those of the other - by their average gain -
-     * it plays quieter by the difference.
+     * one oscillator are quieter in the source than those of the other - by their average gain - it
+     * plays quieter by the difference.
      *
      * @param layout The samples which the oscillators play
      * @return The volume parameter values of the first and the second oscillator
@@ -1138,12 +1288,13 @@ public class DelugeCreator extends AbstractWavCreator<DelugeCreatorUI>
     }
 
 
-    private static void createPatchCable (final Document document, final Element patchCables, final String source, final String destination, final int amount)
+    private static Element createPatchCable (final Document document, final Element patchCables, final String source, final String destination, final int amount)
     {
         final Element patchCable = XMLUtils.addElement (document, patchCables, DelugeTag.PATCH_CABLE);
         XMLUtils.addTextElement (document, patchCable, DelugeTag.SOURCE, source);
         XMLUtils.addTextElement (document, patchCable, DelugeTag.DESTINATION, destination);
         XMLUtils.addTextElement (document, patchCable, DelugeTag.AMOUNT, DelugeValues.formatHex (amount));
+        return patchCable;
     }
 
 

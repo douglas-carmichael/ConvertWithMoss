@@ -132,6 +132,8 @@ public class DirectWaveTag
     /** The offset of the modulation amount (a float) in a modulation matrix slot. */
     public static final int         MODULATION_AMOUNT       = 4;
 
+    /** The modulation source value of Zone Env 1, Zone Env 2 follows. */
+    public static final int         MODULATION_SOURCE_ENV1  = 9;
     /** The modulation source value of Zone LFO 1. */
     public static final int         MODULATION_SOURCE_LFO1  = 11;
     /** The modulation source value of Zone LFO 2. */
@@ -140,6 +142,24 @@ public class DirectWaveTag
     public static final int         MODULATION_TARGET_PITCH = 1;
     /** The modulation target value of the gain of the voice. */
     public static final int         MODULATION_TARGET_GAIN  = 2;
+    /** The modulation target value of the cutoff of the first filter (Fl1 Cutoff). */
+    public static final int         MODULATION_TARGET_FL1   = 7;
+    /** The modulation source value of the modulation wheel. */
+    public static final int         MODULATION_SOURCE_WHEEL = 3;
+    /**
+     * The modulation target value of the amount of the first matrix slot (Mod Amt P1-1); the
+     * amounts of the other 15 slots follow in the order of the slots. The modulation is added to
+     * the amount of the slot, see MODULATION_AMOUNT_RANGE. In FL Studio the modulation wheel only
+     * reaches the plug-in when CC1 is linked to 'Omni - Mod Wheel (Wrapper)'.
+     */
+    public static final int         MODULATION_TARGET_SLOT  = 32;
+    /**
+     * The amount which a modulation of the amount of a slot (Mod Amt) adds at its full strength:
+     * the strength of the modulating slot (which follows the cube law as well) times this value is
+     * added to the amount of the modulated slot. Measured with the modulation wheel fully up on a
+     * vibrato slot; e.g. a wheel slot at 0.75 (strength 0.125) moves the amount 0.5 to 0.5625.
+     */
+    public static final double      MODULATION_AMOUNT_RANGE = 0.5;
 
     /**
      * The modulation amount is bipolar: this value is no modulation at all, the distance from it is
@@ -155,11 +175,24 @@ public class DirectWaveTag
      */
     public static final double      PITCH_MODULATION_RANGE  = 2400.0;
 
+    /**
+     * The cutoff modulation in cent at the full modulation strength. Measured with a square LFO on
+     * a resonant low-pass filter at four amounts (0.25, 0.7, 0.75, 0.8): the cutoff moves
+     * symmetrically by 10.6 to 10.9 octaves times the strength.
+     */
+    public static final double      CUTOFF_MODULATION_RANGE = 12800.0;
+
     /** The magic bytes of a FLAC stream. */
     protected static final byte []  FLAC_MAGIC              = "fLaC".getBytes ();
 
-    /** The tag of the 8 byte parameter block inside of a sample container. */
+    /** The tag of the 8 byte parameter block (incl. the tuning) inside of a sample container. */
     public static final int         TAG_BLOCK_01F8          = 0x01F8;
+    /** The offset of the semi-tones of the zone tuning (a signed byte) in the 0x01F8 block. */
+    public static final int         PARAMETERS_SEMI_TONES   = 4;
+    /** The offset of the fine tuning of the zone in cents (a signed byte) in the 0x01F8 block. */
+    public static final int         PARAMETERS_FINE_TUNE    = 5;
+    /** The offset of the key tracking in percent (an unsigned byte) in the 0x01F8 block. */
+    public static final int         PARAMETERS_KEY_TRACKING = 6;
     /** The tag of the 14 byte zeroed block inside of a sample container. */
     public static final int         TAG_BLOCK_01F9          = 0x01F9;
     /** The tag of the 48 byte parameter block inside of a sample container. */
@@ -205,8 +238,13 @@ public class DirectWaveTag
     public static final int         TAG_BLOCK_0200          = 0x0200;
     /** The fourth of the four 9 byte zeroed blocks inside of a sample container. */
     public static final int         TAG_BLOCK_0201          = 0x0201;
-    /** The tag of the two 16 byte zeroed blocks inside of a sample container. */
-    public static final int         TAG_BLOCK_0202          = 0x0202;
+    /**
+     * The tag of the two zone envelope blocks (Zone Env 1 and Zone Env 2) inside of a sample
+     * container: 4 floats, the attack, decay, sustain and release knob positions like the amplitude
+     * envelope. A zone envelope does nothing on its own, it has to be routed to a target in the
+     * modulation matrix.
+     */
+    public static final int         TAG_ZONE_ENVELOPE       = 0x0202;
     /**
      * The tag of the two LFO blocks (Zone LFO 1 and Zone LFO 2) inside of a sample container:
      * <code>u32 waveform, f32 rate, 3 unknown floats</code>. An LFO does nothing on its own, it has

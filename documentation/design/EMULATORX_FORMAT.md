@@ -1,18 +1,5 @@
 # E-mu Emulator X bank format (EXB / EBL)
 
-This document describes the file format of the E-mu Emulator X software sampler (Emulator X,
-Emulator X2 and Emulator X3, 2004-2008). It was reverse-engineered from 14 banks - the E-mu factory
-banks *PROcussion*, *SP-1200*, *Vintage Keys*, *Proteus 1*, *Orbit 8080* and *Production Set* as
-well as the third party libraries *Halion Synth Kit*, *Saint Thomas Strings* and the six banks of
-*Wizoo Electric Pianos*, together 1704 presets, 18670 voices and 2988 samples - and from the
-`ebl2wav` tool of the [e-mu-soundbanks](https://github.com/mattetti/e-mu-soundbanks) project, which
-decodes the sample files. E-mu never published the layout.
-
-The meaning and the value ranges of the parameters come from the *Emulator X* and *Emulator X3*
-reference manuals, which document the user interface but not the file format. Where this document
-says that the manual confirms something, the manual states the range or the default and the factory
-banks agree with it.
-
 A sound bank consists of
 
 * one **`*.exb`** file which holds all presets of the bank and a list of the samples it uses, and
@@ -21,6 +8,12 @@ A sound bank consists of
 The sample files are named `<bank name>SL<index>.ebl` with a three digit, 1-based, zero padded
 index, e.g. `PROcussionSL018.ebl`. This naming convention is the only link between a bank and its
 samples; the bank stores no path. Sample indices may have gaps.
+
+A second variant stores all samples of a bank in a single sample pool file
+`SamplePool/<bank name>.ebl` and links them with `EXSL` instead of `E5SL` chunks, see
+[Sample pool link chunk](#sample-pool-link-chunk-exsl). It was found in the 'Sample Pools' edition of
+the *Planet Earth* sound set (2004), whose 'Single Samples' edition stores the same library with one
+file per sample.
 
 Numbers are **big-endian** unless noted otherwise. Only the numeric fields of the EBL sample header
 and the EBL trailer are little-endian. Strings are UTF-16LE in a fixed size field, padded with
@@ -34,16 +27,22 @@ Both file types use the same IFF-like container:
 |--------|------|--------------------------------------------------------------------|
 | 0      | 4    | `FORM`                                                             |
 | 4      | 4    | Size of everything that follows (file size - 8)                    |
-| 8      | 8    | `E5B0TOC2`                                                         |
+| 8      | 4    | `E5B0`                                                             |
+| 12     | 4    | `TOC2`                                                             |
 | 16     | 4    | Size of the table of contents                                      |
 | 20     | *n*  | Table of contents, 78 bytes per entry                              |
 | ...    |      | The chunks the table of contents points to                         |
+
+`TOC2` is usually the first of the top-level chunks which follow the form type `E5B0`. The banks
+which take their samples from a single sample pool file store a chunk `INFO` of 8 bytes in front of
+it, which holds `ROM1` and a zero 32-bit number; the table of contents then starts at offset 36. A
+reader should therefore walk the top-level chunks until it finds `TOC2`.
 
 A table of contents entry is:
 
 | Offset | Size | Content                                                            |
 |--------|------|--------------------------------------------------------------------|
-| 0      | 4    | Chunk tag, one of `E5P1` (preset), `E5SL` (sample link), `E5S1` (sample) |
+| 0      | 4    | Chunk tag, one of `E5P1` (preset), `E5SL` or `EXSL` (sample link), `E5S1` (sample) |
 | 4      | 4    | Size of the chunk payload                                          |
 | 8      | 4    | Offset of the chunk from the start of the file                     |
 | 12     | 2    | Index of the chunk (0-based for presets, 1-based for samples)      |
@@ -89,6 +88,20 @@ required.
 The payload is a single big-endian 32-bit number, the 1-based index of the sample. It is always
 identical to the chunk index and to the number in the file name of the `*.ebl` file. The name of the
 table of contents entry is the sample name and matches the name stored inside the `*.ebl` file.
+
+## Sample pool link chunk (`EXSL`)
+
+The payload is 20 bytes: a big-endian 32-bit number, the 1-based number of the sample in the single
+sample pool file `SamplePool/<bank name>.ebl`, followed by a 16 byte ID. All links of a bank hold the
+same ID, which does not appear in the sample pool file, so the file is found by its name only. In
+*Planet Earth* the number always equals the chunk index, which is the sample index the zones use.
+
+The sample pool file is the same container as a sample file, but its table of contents holds one
+`E5S1` entry per sample, whose index is the number of the sample. The payload of each chunk is a
+complete sample as described below; in *Planet Earth* all 755 of them use header version 1. The
+audio of the compared sample 'Bass Kalimba F1' is identical to the one of the 'Single Samples'
+edition, which uses header version 2, except that the version 1 sample holds one more frame at the
+start and at the end; its loop is therefore one frame later.
 
 ## Sample file (`*.ebl`)
 
@@ -293,9 +306,19 @@ from the EOS documentation of the E4B format and the rest from this collection:
 
 | Code  | Destination                                                               |
 |-------|---------------------------------------------------------------------------|
+| 0x2F  | Fine pitch, 1 semitone at 100%                                            |
+| 0x30  | Pitch, 32 semitones at 100%                                               |
 | 0x38  | Filter frequency                                                          |
 | 0x39  | Realtime resonance                                                        |
 | 0x40  | Amplifier volume                                                          |
+| 0x41  | Amplifier pan                                                             |
+| 0xA8+ | Amount of cord 1 to 36                                                    |
+
+The numbers are the ones of the EOS samplers (see E4B_FORMAT.md), which also gives the LFO sources:
+0x60/0x61 is LFO 1 centered/positive, 0x68/0x69 LFO 2 and 0x11 the modulation wheel. The default
+cords of a voice route the modulation wheel into the amount of cord 3 (0xAA), which routes LFO 1 to
+the pitch with amount 0 - the modulation wheel vibrato - and cord 4 routes LFO 2 to the pitch with
+amount 0.
 
 That 0x14..0x23 are the controllers A to P is established by the `E5IC` chunk, which holds their 16
 initial values with 0xFF for 'not set'. Of the 5404 presets which use source 0x14, **every single
@@ -316,6 +339,35 @@ and 127, which opens the filter almost completely; the rest start anywhere betwe
 The meaning of the remaining sources, in particular of the ones which are neither a controller nor
 the filter envelope, is still unknown.
 
+### Further cords and parameters (18 sound sets, 7513 presets, 104722 voices)
+
+The *Single Samples* editions of 18 E-mu sound sets (Mo'Phatt, Orbit, Planet Earth, PROcussion,
+Proteus 1-3, Proteus X Composer, PX-7, SP-1200, Vintage Keys, Virtuoso 2000 and others) confirm and
+extend the cord table:
+
+* **Resonance**: the static resonance is not stored, the banks set it with controller B (0x15)
+  into the resonance (0x39), which 33512 voices have. With the initial value of controller B the
+  resonance a voice starts with follows as for the cutoff; it is above 0 in about 5000 voices.
+* **Key tracking**: key `+` (0x08, 2242 voices, mostly 20-40 %) and key `~` (0x09, 2842 voices,
+  mostly 70-100 %) into the cutoff. As on the Emulator IV a +100 % cord from key `+` tracks 0.713
+  octave per octave; the centered source swings over twice the range and therefore tracks twice as
+  steeply.
+* **Pitch envelope**: the auxiliary envelope (0x58, 0x59, 0x5A) into the pitch, 127 voices.
+* **Pitch bend**: only 1103 voices route the pitch wheel (0x10) into the pitch, mostly with 6 %
+  (2 semitones on the 32 semitone scale). The bend range of all other voices is not stored in the
+  bank - it is a setting of the application - and the two floats of the `E5MP` chunks (mostly 4.0
+  and 7.0) are not a bend range.
+* **Fixed Pitch Mode**: byte 24 of `E5Oc` (0/1, 772 voices, mostly drum kits, effects and drones).
+  In Orbit-3 it is set in *sfx:Dirt 1 NTP*, whose name marks it as non-transposing, and the manual
+  describes the mode as turning the keyboard transposition of the voice off, e.g. for drones. It is
+  read as a key tracking of 0 and written for a zone without key tracking.
+* **Not available in the format**: the manual of the Emulator X has no playback direction (reverse
+  is a destructive edit of the sample) and no 'loop in release' option; the loop of a sample always
+  plays on. *Cycle Groups* (a round robin of the Emulator X3) are set in the key CC window; no bank
+  of the corpus uses them, so their encoding is unknown.
+* **Undecoded flags**, candidates for the remaining voice modes: byte 38 of `E5Oc` (0/1, 533 voices of 39 presets, guitars, strings and keys), byte 9 of
+  `E5Am` (0-3, 1302 voices, many of them drum kits) and the rare bytes 4, 6 and 8 of `E5Oc`.
+
 An envelope chunk `E5Ev` is `version(4) reserved(6)` followed by six stages of
 `time(float, 4) level(float, 4) curve(1)`. The time is in seconds, the level is a percentage. The
 manual describes the stages as attack 1, attack 2, decay 1, decay 2, release 1 and release 2: the
@@ -323,6 +375,24 @@ envelope runs from zero towards the level of each stage in turn, holds at the le
 the note is released - that level is therefore the sustain level - and then runs through the two
 release stages. Every voice has three of them, the amplitude, the filter and the auxiliary envelope;
 the modulation cords give the latter two no depth in any factory bank.
+
+## LFO chunk (`E5LF`)
+
+The `LIST LFOL` holds two `E5LF` chunks of 22 bytes, LFO 1 and LFO 2:
+
+| Offset | Size | Content                                                            |
+|--------|------|--------------------------------------------------------------------|
+| 0      | 4    | Version, 2                                                         |
+| 4      | 4    | Delay in seconds (float)                                           |
+| 8      | 4    | Rate in Hertz (float), 0.08 to 18.01                               |
+| 12     | 1    | Note division if the rate follows the tempo, 1 in an unused LFO    |
+| 13     | 1    | Wave shape, numbered like the EOS samplers (see E4B_FORMAT.md)     |
+| 14     | 4    | Variation (float)                                                  |
+| 18     | 1    | Key sync, 1 = the LFO restarts with each note (assumed polarity)   |
+| 19     | 1    | 1 = the rate follows the tempo (BPM), the rate field then is 4.082 |
+| 20     | 2    | Unknown, mostly 0                                                  |
+
+An unused LFO has the rate 8.176 Hz, division 1 and shape 1 (sine).
 
 ## Zone list (`LIST E5ZL`)
 
