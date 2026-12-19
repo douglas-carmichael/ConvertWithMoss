@@ -1,27 +1,158 @@
 # Changes
 
-## 21.1.0 (work-in-progress)
+## 22.1.0
 
-* New: The abbreviation SFX is recognized as a category tag at the start of a name (FX), e.g. in 'SFX 2500 A Pale Horse' of Vulture Culture's 'Legendary Synth II'. It is used by the option 'Category tag at name start declares the category' and removed by the option of the Elektron Tonverk Preset to remove the category tag.
+* New: Added support for Akai S612, S700 and X7000 QuickDisk images (*.qd, HxC/FlashFloppy format), read only. Each disk becomes a multi-sample. S700/X7000: the sample's loop, sample rate, root key, key range (first program in which it is used), loudness, filter, release and vibrato. S612: start, end, loop (forward or alternating), transposition, fine tuning, filter, decay and vibrato.
+* New: Added support for SoundFont 1 files (*.sbk, Creative Sound Blaster AWE32), read only. They are read with the SoundFont 2 code and their parameters are converted into the units of SoundFont 2. Zones which use samples from the ROM of the sound card are skipped since the samples are not contained in the file.
+* New: Added support for sound banks of the Dream SAM9407 (*.94b, e.g. Guillemot Maxi Studio ISIS, Terratec EWS64, Hoontech SoundTrack), read only. Each instrument and drum set becomes a multi-sample with its samples, key and velocity ranges, layers, loops and tuning. The format was reverse-engineered, envelopes and filter are not converted.
+* Akai S1000/S3000
+  * New: Disk images (*.iso) can be written, which can be burned on a CD-ROM or used with a SCSI emulator. Each multi-sample becomes a volume with its programs and samples, the volumes are distributed over partitions of up to 60MB. The option "Target Sampler" selects the S1000 format (loaded by all S1000 and S3000 models) or the S3000 format. All groups of a multi-sample are combined into one program, the option "Write each group as a separate program" writes a program for each group instead.
+  * New: Source option "Combine layered programs (same MIDI program number) into one multi-sample" (enabled by default). If disabled, each program becomes a multi-sample of its own. Also available in the ISO/IMG detector.
+  * Fixed: The samples of S3000 images started with 21 frames of the sample header (a click at the start) and lost their last 21 frames. The header of an S3000 sample is 192 bytes long, not 150 bytes as the one of the S1000.
+  * Fixed: The polyphony of the programs was read 1 voice too low (e.g. 15 instead of 16 voices), on the S3000 it was additionally limited to 16 instead of 32 voices.
+  * Fixed: Volumes with more than 341 files lost all files from the 342nd file on, programs referenced samples which could not be found ('Referenced sample missing') and some programs were missing completely, e.g. 139 sample references on disc A of the Spectrasonics BackBeat CD-ROM. The directory of an S3000 volume continues seamlessly from its first into its second block, the 342nd entry starts in the last 8 bytes of the first block.
+  * Fixed: Only the first 9 partitions of an image were read, e.g. partitions J-M of disc B of the Spectrasonics BackBeat CD-ROM (13 partitions) were skipped. All partitions are read now.
+* E-mu Emulator X
+  * New: The pitch bend range of a voice is read and written (2 semitones up and down in the factory banks), before it was always 2 semitones.
+  * New: The sample offset of a voice is read as the start of the zone and the start of a zone is written as the sample offset.
+  * New: The filter gain is read as the resonance and added to the resonance set by MIDI controller B, which the factory banks use instead.
+  * Fixed: The times of the envelopes were read and written as seconds but Emulator X stores them as positions on its table of envelope times (up to 163.6 seconds), as the time which a stage needs for the full level range. The times were therefore far too short, e.g. most voices of the 'Vintage Keys' bank fade out to a sustain level of 0.001% and the 'epo:ARPinet' preset faded out in 0.28 seconds instead of 4.1 seconds, which sounded like the notes stopped right away, and the decay of the 'epo:Clavinet' preset took 0.38 instead of 15.5 seconds (issue #519). Written banks had much too long envelopes accordingly. Envelopes in the tempo based mode ('Factory' in Emulator X), whose times are note values, are read at 120 BPM, the default tempo of Emulator X.
+* Roland MV-8000
+  * Fixed: Converted patches could not be loaded on the MV-8000/MV-8800 ('Unknown file format', e.g. with a patch converted from an Akai AKP, an MPC PGM or WAV files). The wave data of a sample starts with a 4 byte header, which was missing, instead 4 bytes of silence were written behind the wave data. When reading, the samples are no longer shifted by 2 frames.
+  * Fixed: Stereo samples of later Roland patches (e.g. the TR-808mk2, CR-7800 and Dirt & Grime kits) were read as mono samples with the left and right channel alternating, so only the first half of such a sample was played, at half the speed (an octave too low). They are now read as stereo samples.
+  * Fixed: The velocity ranges and fades of the samples were written in the range of 1-127 (fades 0-127), but the firmware of the MV-8000 accepts only 1-126 for the lower bound, 2-127 for the upper bound and 0-125 for the fades. A zone which only plays at velocity 127, or with a wider fade, is now written within these limits.
+* Roland S-7xx
+  * New: CD-ROM images (*.iso) can be written for the S-760/SP-700 (SCSI emulator or CD-ROM). Each multi-sample becomes a patch with a performance, performances with up to 32 parts are supported. Velocity layers use the 4 sample slots of the partials, stereo samples are written as 2 panned mono samples.
+  * Fixed: The envelopes were read shifted by one stage: the attack time was read as a delay, the hold level as the start of the decay and the sustain level as the end level, e.g. a TVA envelope with an attack of 0.1s and a sustain level of 50% started after a delay of 0.1s and sustained at full level.
+  * Fixed: The velocity sensitivity of the filter cutoff was read from the velocity sensitivity of the TVF envelope depth, e.g. the cutoff of a partial with 'TVF Velo Sens' 50 did not change with the velocity.
+  * Fixed: The envelope times were read only half as long as on the hardware, e.g. a release of 4 seconds was read as 2 seconds.
+  * Fixed: The modulation wheel depth of the pitch LFO was read far too strong, e.g. the usual depth of 30 (shown as +10 on the SP-700) became a vibrato of more than 8 semitones instead of about half a semitone.
+
+## 22.0.0
+
+* New: Added support for Native Instruments Battery kits (NI Battery). Reading: Battery 1 (*.kit), Battery 2 (*.kt2, not tested), Battery 3 (*.kt3) and Battery 4 (*.nbkt incl. monoliths); each cell becomes a group incl. its active envelopes and the velocity to volume modulation. Writing: Battery 4 kits (*.nbkt) or Battery 1 kits (*.kit) which can be opened with Battery 1 to 3.
+* New: The source and destination path fields complete folders while typing: the rest of the first matching folder is shown dimmed behind the cursor and taken over with Cursor Right. Cursor Right on a complete folder appends its first sub-folder, Cursor Up/Down step to the previous/next folder. In single file mode, files are offered as well. The path history is still available in the drop-down list (Alt+Down).
+* New: Destinations whose samplers support it can store the samples in other audio file formats than WAV: AIFF and FLAC for Ableton Sampler, DecentSampler, SFZ, TAL-Sampler and TX16Wx; AIFF for Elektron Tonverk, NI Maschine and Synthstrom Deluge.
+* New: The abbreviation SFX is recognized as a category tag at the start of a name (FX).
+* New: Key-switches are supported (currently read and written by Bliss, DecentSampler, GigaStudio/GigaSampler, Kontakt, Logic EXS24, SFZ and TX16Wx; Ableton Sampler and Bitwig Multisample write them as sample-select ranges). If the destination format cannot store them, one preset is created for each articulation. Zones which do not depend on a key-switch are added to all of them.
+* Improved: The notes about samples which sound away from their root keys ('Note: the samples of ... sound +23.8 semitones from their root keys') and about loops which wrap with an audible step ('Note: 1 of the 14 loops of ... wrap with an audible step') are now optional (settings "Warn about sample pitch" and "Warn about loop clicks", on the command line `-cp` and `-cl`) and off by default. If they are off, the samples are not measured at all, which speeds up the conversion. The processing options 'Transpose: Auto', 'Snap loops which click' and 'Only loops which still click' still work without them. The log options are in their own section of the Settings dialog.
+* Fixed: WAV files with a sample chunk (smpl) which lacks its last field (32 instead of 36 bytes, e.g. 'env tamb 1.wav' of the Battery 1 library) could not be read ("Can't read sample file. Either not a WAV or broken").
+* Fixed: WAV files which lack the pad byte after a chunk of an odd size (e.g. 24-bit mono samples followed by a sample chunk) could not be read ("Can't read sample file. Either not a WAV or broken"). The following chunk is now found at the position where it actually starts.
+* Fixed: Presets with the same name in one conversion (e.g. 'Dual Mode #2' in two banks of an Emax hard disk image) wrote their samples into the same folder, so one preset played the samples of the other one and loops could be invalid. The second preset is now named e.g. 'Dual Mode #2 (2)'.
+* Fixed: Zones with the same name but different audio were stored into one sample file, so all but one played the wrong audio and loops could be invalid (e.g. two different voices 'Vox 1 C3' on the Emulator II disk '60's Organ'). Such zones now get numbered names, e.g. 'Vox 1 C3 2'. Zones which play the same audio still share one file.
+* Fixed: Additional chunks of written WAV files (broadcast audio metadata, instrument, sample, info) are now stored behind the audio data. Some samplers play a chunk which is stored in front of the audio data as audio (see NI Kontakt).
+* Fixed: The 'sampler data' field of written sample chunks (smpl) contained the size of the loop list (e.g. 24 for one loop) instead of 0. The field counts only the bytes of sampler specific data which follow the loops.
+* Performances
+  * New: Instruments in performances have a mute and solo state.
+* 1010music Blackbox
+  * New: The mute state of the cells is read and written. But it seems to be ignored by the blackbox (tested with 3.1.9).
+  * Fixed: The level and panning of the multi-sample cells were not read and always written as 0dB/center.
+* 1010music Bento
+  * New: The mute and solo state of the tracks is read and written.
+  * Fixed: The level and panning of the tracks were not read and always written as 0dB/center.
+* Ableton
+  * New: Key-switches are written as sample-select (selector) ranges since Sampler has no key-switches: each articulation gets its own slice of the selector (e.g. 0-41, 42-84 and 85-127 for 3 key-switches) and is chosen with the Sample Selector, which is set to the default articulation. Round-robin cycles which are stored as selector ranges are split further inside of the slice of their articulation.
+* Akai S5000/S6000/Z4/Z8
+  * New: AKM: The mute state of the parts is read and written. Since there is no solo, all parts which are not soloed are muted if at least one instrument is soloed.
+* Akai MPC / Force
+  * New: The mute and solo state of the tracks (program mixer) is read and written.
+  * New: Performances are written as MPC 3 projects (XPJ, requires MPC 3.10 or later): each instrument becomes a keygroup track with its MIDI input channel, volume, panorama and transposition. The samples of all tracks are stored in the '_[ProjectData]' folder of the project.
+  * New: Preset libraries are written as one MPC 3 project (XPJ) with a keygroup track for each multi-sample (up to 128).
+  * New: Projects (XPJ) and tracks (XTY) can be read as performances: each keygroup track becomes an instrument with the MIDI input channel ('All' or 1-16), the volume and panorama of the track mixer (e.g. 0.497 is -6.15dB) and the transposition of the keygroup.
+  * Fixed: Written XTY tracks had a dark grey track colour which is not part of the colour palette of the MPC. They are now written in green (#00FF80).
+* Akai MPC60/MPC2000
+  * Fixed: Disk images (IMG, HFE) of other samplers (e.g. a Casio FZ disk) caused a 'NegativeArraySizeException' instead of being reported as not being a MPC disk image.
+* Bitwig Multisample
+  * New: Key-switches are written as select ranges since the Sampler has no key-switches: each articulation gets its own slice of the select range and is chosen with the Select parameter. The default articulation gets the first slice (e.g. 0-41 for 3 key-switches), which is heard with the Select parameter at its minimum.
+* Bliss
+  * New: Key-switches are read and written (Bliss 3.8 or later, `sw_last`, `sw_lokey`, `sw_hikey`). Zones of one group with different key-switches are read into separate groups.
+* Casio FZ-1
+  * New: Files which span several disks are merged automatically if the disk images (IMG, HFE) are in the same folder. A continuation disk on its own is reported and ignored. If the continuation disk is missing, the file is read with a warning, voices whose wave data is completely on the missing disk are dropped.
+  * Fixed: Files on disk images (IMG, HFE) were read shifted by one sector (the first sector range includes the file head) and with swapped voice/bank counters: voice files were not found at all and banks contained only one long sample.
+  * Fixed: Voices without a name (or with the same name) were all stored into one sample file. Such voices are now named 'Voice 01', 'Voice 02', etc. These names are not used for the detection of the category (before, 'Voice' always resulted in the category 'Vocal').
+  * Fixed: Written disk images used the wrong order of the bank/voice counters and a sector range without the file head. Disk images written by previous versions are no longer read correctly.
+* DecentSampler
+  * New: Product presets (dsproduct) are read, also from libraries and bundles.
+  * New: Key-switches are read and written. They are MIDI notes which enable the groups of an articulation and disable the others. When writing, the keys of the key-switches are colored on the keyboard.
+* E-mu Emax / Emax II
+  * Fixed: The samples of the Emax sounded thin and harsh: the Emax stores its audio pre-emphasized like the Emulator II and de-emphasizes it when playing. The samples are now de-emphasized when read and pre-emphasized when written (with the filter of the Emulator II). The Emax II is not affected.
+  * Fixed: The samples of Emax banks on floppy and hard disk images (HFE, IMG, EM1FD, EZ1) started 8 KB (about 0.3 s) too early with the end of the previous sample: the Emax keeps 8 KB of unused memory in front of the sample memory on its disks. EM1 files were not affected.
+ * Fixed: Loops of resampled samples could be one frame too long or too short, which detuned short loops against the start of the sample (the pitch jumped when the loop started).
+* E-mu Emulator I
+  * Fixed: Loops of resampled samples could be one frame too long or too short, which detuned short loops against the start of the sample.
+* E-mu Emulator II
+  * Fixed: Sample rate adjustment for exported samples from Emulator II images, increased by 1 Hz for the sake of compatibility with other Emulator II tools like EMXP.
+  * Fixed: The samples were read from the wrong position (0x9600 bytes off), e.g. the voices of the factory disks played the audio of other voices. The sample addresses of the voices are memory addresses which start at the bank address 0x9600.
+  * Fixed: Written banks stored the sample addresses, the preset directory and the memory pointers of the sampler wrongly, e.g. EMXP could not load a bank with a single preset. All of them are now written as on the factory disks (checked with all 90 factory disks). Banks written by previous versions can no longer be read correctly.
+  * Fixed: A bank holds at most 99 voices (not 100), the 100th entry of the voice list is part of the preset directory.
+  * Fixed: Key ranges which only change the second voice (e.g. key 64 of 'Synth Strg 1' on the disk 'Marcato Strings') had no sample: the first voice of the previous range continues there. Key ranges which only change the first voice keep the second voice of the previous range.
+  * Fixed: Written presets with keys without a sample or with a second voice on only some keys played the wrong voices on the sampler.
+  * Fixed: The samples sounded harsh: the Emulator II stores its audio pre-emphasized and de-emphasizes it when playing. The samples are now de-emphasized when read (with the filter of EMXP) and pre-emphasized when written.
+  * Fixed: Voices with the same name but different audio were stored into one sample file, so presets played the wrong audio and some loops were invalid (e.g. the two voices 'Vox 1 C3' in the preset 'CHORUS VOX' of the disk '60's Organ'; 154 voices on 28 of the 90 factory disks). Such voices are now numbered, e.g. 'Vox 1 C3 2'.
+  * Fixed: The loops of some voices were 2 frames too short, e.g. all voices of the disk 'Grand Piano & Strings' and 'M Vce A#1' of 'Female Choir'.
+  * Fixed: Loops of resampled samples could be one frame too long or too short, which detuned short loops against the start of the sample.
+  * Improved: Written voices start with 2 blank frames like the voices of the factory disks, since EMXP leaves out the first 2 frames of a voice. When reading, these blank frames are left out as well, so a round trip keeps the samples and loops unchanged.
 * E-mu Emulator IV
+  * New: Multis can be read as performances (also from ISO/IMG/HDA images). Every channel A1-A16 and B1-B16 which plays a preset becomes an instrument with the volume and panning of the channel.  
+  * New: Performances are written as a bank whose multimap assigns the presets to the MIDI channels (A1-B16) with the volume and panning of the instruments. The multisetup is named after the performance.
+  * New: A warning is shown if the samples of a bank need more than the 128 MB sample memory of an Emulator IV.
+  * Fixed: The multimap of written banks had a wrong layout.
   * Fixed: Loops are read and written with their 'loop in release' setting. Written samples had a loop which stopped at the release of the key and played on to the end of the sample, while the loops of the factory banks keep playing in the release; loops which stop at the release were read as playing on.
 * E-mu Emulator X
   * New: The Fixed Pitch Mode of a voice is read as a key tracking of 0 and written for zones without key tracking, e.g. drum kits and drones.
+* Elektron Tonverk Preset
+  * New: Option to remove a category tag at the start of the preset name, e.g. 'PAD Poly800 Better Than a 106' is written as 'Poly800 Better Than a 106', since the display of the Tonverk shows only the start of a long name. The tag is removed only if it is written in upper case and still sets the category and the tags of the preset.
+  * New: Option to number the presets like the factory presets, starting with a given number, e.g. '176 Poly800 Better Than a 106'. Since the preset folder of the Tonverk has no sub-folders, this keeps the presets of a library together.
+* FL Studio DirectWave
+  * New: Performances are written as DWB banks: each instrument becomes the program of its MIDI channel, which plays it with the volume, panning, mute, solo and pitch-bend range of the instrument.
+  * New: DWB banks are read from their binary structure (previously, only banks with separate WAV files could be read from the names of the sample files). Each program of the bank becomes a multi-sample; as a performance source, each MIDI channel which plays a program becomes an instrument with its MIDI channel, volume, panning, mute and solo, and the pitch-bend range of the channel is applied to the zones.
+  * New: Option 'Monolithic file' (enabled by default, CLI: `-p DirectWaveMonolithic=0` to disable). If disabled, the samples are not embedded into the DWP file but written as WAV files with the resolution of the source into a folder named like the program next to the DWP file, which is how DirectWave stores a program when its 'Monolithic file' option is disabled.
+* GigaStudio/GigaSampler
+  * New: GIG files (*.gig) can be read (GigaSampler, GigaStudio 2 and 3). Each instrument of a file becomes a multi-sample. Samples in extension files (*.gx01, *.gx02, ...) and compressed samples are supported. The velocity, layer, release trigger, round robin and key-switch dimensions are converted, all other dimensions (controllers) are stored in separate groups (e.g. 'Layer 1 - Sustain Pedal 2'). Envelopes, the vibrato, the filter, loops and the pitch-bend range are read as well. The format and version of each file are logged (e.g. 'Detected GigaStudio 3 format (version 3.0.305.41851)'), missing extension files are reported.
+  * New: GIG files can be written as GigaSampler, GigaStudio 2 or GigaStudio 3 files (setting 'Format version', on the command line `GigVersion` with 1, 2 or 3). Overlapping zones are distributed to the sample channel, layer, velocity, release trigger, round robin and key-switch dimensions. A library is written as one file with all multi-samples as instruments. Samples are stored uncompressed with 16 bit (GigaStudio 3: 16 or 24 bit), a file can have up to 2 GB (GigaStudio 3: 4 GB).
+  * New: Empty samples which some libraries use for unused zones are left out, since most samplers cannot load them (e.g. DecentSampler reported an error).
+* ISO/IMG file
+  * New: Performances can be read from E-mu EOS (multimaps) and Roland S-7xx images.
+* Kontakt
+  * Fixed: If only some of the samples of an instrument were not found at their stored location (e.g. a Battery kit which references the samples of another kit with '../07 Artist Kits/Dracula Eastwood Kit Samples/SNARE 1.wav'), they were neither searched nor reported and the zones were silently converted without audio. They are now looked up by their name next to the instrument and in the folders below it, and samples which are still not found are reported ("The sample file does not exist or cannot be accessed").
+  * New: Key-switches are read and written (all Kontakt formats, group start option 'Start on Key' and the instrument option 'Key Switch Default Key' which is not available in Kontakt 1). If a group also plays round robin, both start criteria are combined with 'and'. In the Kontakt 2 and 5+ formats, a script colors the keys of the key-switches on the keyboard, each one with a different color.
+  * New: NKM: The mute and solo state of the instruments is read and written (Kontakt 2 and 5+).
+  * Improved: A NKM which contains at least one instrument of a protected library is now reported as such, since Kontakt then encrypts all of its instruments. Previously, only "The file contains an encrypted sub-tree (encrypted files are not supported)." was logged.
+  * Fixed: Instruments and multis which store absolute sample paths (e.g. saved by Kontakt 5.4) searched for all of their samples ("Looking for sample in ...") although the samples were found at the stored location.
+  * Fixed: Every note clicked at its start if a sample contained a chunk in front of its audio data, e.g. the broadcast audio metadata chunk (bext) written with the option 'Broadcast Audio Metadata'. Kontakt plays the content of such a chunk as audio, which put about 7 ms of header data with spikes in front of the sample. Since the source samples can contain such a chunk as well, the samples are now always rewritten with all additional chunks behind the audio data.
+* Logic EXS24
+  * New: Key-switches are read and written ('Select Group by Note'). Since a group can either be selected by a note or by round robin, only the first group of a round robin cycle is written for groups with a key-switch.
+* Maschine
+  * Fixed: Sounds which store absolute sample paths searched for all of their samples although the samples were found at the stored location.
 * Roland SP-404MK2
   * New: Read and write the start/end trim and the loop start of a pad, the play mode (reverse, ping-pong loop), GATE (a pad without GATE is a one-shot), FIXED VELOCITY, the mute group (exclusive group; up to 10 groups A-J are written) and the envelope (ATTACK and RELEASE, 127 = 3 seconds; HOLD shortens the played range when read).
   * Fixed: The audio of a sample file starts at byte 512, not at byte 32. Every pad started with 480 bytes of noise (5 ms for a mono and 2.5 ms for a stereo sample), written sample files had the audio 480 bytes too early.
   * Fixed: The pitch was read from and written to the wrong fields (the loop switch and the coarse pitch) and written pads kept VINYL on, which ignores the pitch fields. The LOOP switch was read from and written to the GATE field.
   * Fixed: Projects are now written in the 52,000 byte form of PADCONF.BIN which the device and the SP-404MKII App store; the app imported only the tempos of the 31,488 byte form. Note that the app still does not import the samples of written projects since a 480 byte block in the sample files, which looks encrypted, cannot be created.
-* Teenage Engineering OP-XY
-  * New: Read and write the filter (cut-off, resonance, envelope amount, key tracking) and the filter envelope. The order of the filter parameters is taken from the documentation of the device, the scaling of the cut-off and the envelope amount is estimated; this is not yet verified with presets of the device.
-* Elektron Tonverk Preset
-  * New: Option to remove a category tag at the start of the preset name, e.g. 'PAD Poly800 Better Than a 106' is written as 'Poly800 Better Than a 106', since the display of the Tonverk shows only the start of a long name. The tag is removed only if it is written in upper case and still sets the category and the tags of the preset.
-  * New: Option to number the presets like the factory presets, starting with a given number, e.g. '176 Poly800 Better Than a 106'. Since the preset folder of the Tonverk has no sub-folders, this keeps the presets of a library together.
+* Sample Files
+  * Fixed: 32-bit float samples were written as corrupt AIFF files (noise). AIFF files are now written with at most 24 bit.
+* SFZ
+  * New: Key-switches are read and written (`sw_lokey`, `sw_hikey`, `sw_last`, `sw_default`, `sw_label`). Regions with different key-switches in one group are split into separate groups. Of a key-switch range (`sw_lolast`, `sw_hilast`) only the lowest key-switch is used.
+  * New: The option 'Convert samples to FLAC format' is replaced by the audio file format selection (WAV, AIFF, FLAC). The old setting and the CLI parameter SFZConvertToFlac are still supported.
+  * Fixed: Instruments, groups or samples with a '=' in their name could not be loaded (e.g. 'Puili Surround-Mod=Ambience') since SFZ cannot escape it. It is now replaced with '_'.
+  * Fixed: If only some zones of a group play round-robin, all other zones of the group played only every n-th time (e.g. GigaPiano-II, where only the pedal noises cycle). The sequence length is now set on the round-robin regions.
 * SoundFont 2
+  * Fixed: An envelope time of -32768 time-cents was read as 1 second instead of 0.
+  * Fixed: Panned left/right mono samples combined to stereo could all get the same name, which resulted in only one sample file being used for all zones.
   * Fixed: The name of a SoundFont which contains only one preset is now taken from the file name. A SoundFont stores at most 19 characters of a preset name, so longer names were cut off, e.g. 'PAD Poly800 Better' instead of 'PAD Poly800 Better Than a 106' (24 of the 40 SoundFonts of Vulture Culture's 'Legendary Synths'), and libraries with one preset per file often name only the file, e.g. 'Organ2' is stored in 'BASS M1 Organ2.sf2' and 'LEAD Source Torture' in 'PAD Source Tortured Robots.sf2'. The stored names are still used for SoundFonts with several presets.
 * TAL Sampler
   * Fixed: An LFO with the wave form Sine was written as Noise. The value of Sine exists only since version 12 of the file format, the plug-in reads files of an older version - ConvertWithMoss wrote version 9 - with only 5 wave forms. Files are now written as version 12 and the wave forms of older files are read with the scale of their version.
-
+* Teenage Engineering OP-XY
+  * New: Read and write the filter (cut-off, resonance, envelope amount, key tracking) and the filter envelope. The order of the filter parameters is taken from the documentation of the device, the scaling of the cut-off and the envelope amount is estimated; this is not yet verified with presets of the device.
+* TX16W
+  * New: Key-switches are read and written as group switchers with the 'last' key condition, the key-switch range and the default key (requires TX16Wx Professional). Other switcher conditions (e.g. down, up, previous, sequence or a modulation source) are logged and ignored.
+  * Fixed: Note names were read one octave too high (e.g. a root key 'C4' as MIDI note 72 instead of 60, the program range 'C-1' to 'G9' as 12 to 127). TX16Wx stores the canonical MIDI octave names where C-1 is note 0.
+  * Fixed: Reading a performance slot with a transpose but without a detune value crashed.
+* Yamaha YSFC
+  * New: The mute state of the performance parts is read and written. Since there is no solo, all parts which are not soloed are muted if at least one instrument is soloed.
+  * Fixed: Instruments with an OMNI MIDI channel did not get keyboard control enabled in the scenes. Wrong scenes were enabled.
+  * Fixed: Montage: The names of the assignable knobs of the performance were broken (e.g. "ssig" instead of "Assign 1").
+  * Fixed: Montage: The scenes for the MIDI channels were not activated.
 
 ## 21.0.0
 
@@ -112,7 +243,6 @@
 * CWITEC TX16Wx
   * New: Read/write the 2 LFOs routed by the modulation table to the pitch, the volume and the filter frequency incl. the modulation wheel as the via source.
 * DecentSampler
-  * New: Product presets (dsproduct) are read, also from libraries and bundles.
   * New: The stored values of the controls of the user interface are applied, as DecentSampler does when it loads a preset.
   * New: One-shots, exclusive groups (silencedByTags), disabled tags, tag volumes and gain effects are read. A message lists the features of a preset which cannot be converted.
   * New: One-shots and exclusive groups are written.

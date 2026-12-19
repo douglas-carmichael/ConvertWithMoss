@@ -22,11 +22,14 @@ import java.util.zip.GZIPOutputStream;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
+import de.mossgrabers.convertwithmoss.core.IInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.INotifier;
+import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.algorithm.MathUtils;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractWavCreator;
+import de.mossgrabers.convertwithmoss.core.detector.DefaultInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
@@ -43,13 +46,16 @@ import de.mossgrabers.tools.XMLUtils;
 /**
  * Creator for Akai MPC keygroup files. Keygroups have a description file and related samples in one
  * folder. A keygroup program offers up to 128 keygroups, and each keygroup can hold up to four
- * samples (Layers 1–4). This is a total of 512 samples.
+ * samples (Layers 1–4). This is a total of 512 samples. Performances and preset libraries are
+ * stored as MPC 3 projects with one key-group track for each instrument or multi-sample.
  *
  * @author Jürgen Moßgraber
  */
 public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 {
-    private static final String TAG_FALSE = "False";
+    private static final String IDS_NOTIFY_STORING              = "IDS_NOTIFY_STORING";
+    private static final String IDS_MPC_MORE_THAN_128_KEYGROUPS = "IDS_MPC_MORE_THAN_128_KEYGROUPS";
+    private static final String TAG_FALSE                       = "False";
 
 
     private enum SamplePlay
@@ -93,7 +99,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         if (metadata.isEmpty ())
             return;
 
-        this.notifier.log ("IDS_NOTIFY_STORING", multiFile.getAbsolutePath ());
+        this.notifier.log (IDS_NOTIFY_STORING, multiFile.getAbsolutePath ());
         try (final FileWriter writer = new FileWriter (multiFile, StandardCharsets.UTF_8))
         {
             writer.write (metadata.get ());
@@ -101,6 +107,100 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
         // Store all samples - WAV ending needs to be upper case!
         this.writeSamples (sampleFolder, multisampleSource, ".WAV");
+
+        this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPresetLibraries ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void createPresetLibrary (final File destinationFolder, final List<IMultisampleSource> multisampleSources, final String libraryName) throws IOException
+    {
+        // Each multi-sample becomes one key-group track of a MPC 3 project, which receives on all
+        // MIDI channels like a new track
+        final List<IInstrumentSource> instruments = new ArrayList<> ();
+        for (final IMultisampleSource multisampleSource: multisampleSources)
+        {
+            final IInstrumentSource instrumentSource = new DefaultInstrumentSource (multisampleSource, IInstrumentSource.MIDI_CHANNEL_OMNI);
+            instrumentSource.setName (multisampleSource.getName ());
+            instruments.add (instrumentSource);
+        }
+        this.createProject (destinationFolder, libraryName, instruments);
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformances ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void createPerformance (final File destinationFolder, final IPerformanceSource performanceSource) throws IOException
+    {
+        this.createProject (destinationFolder, performanceSource.getName (), performanceSource.getInstruments ());
+    }
+
+
+    /**
+     * Create a MPC 3 project file (*.xpj) with its sample folder. Each instrument becomes one
+     * key-group track.
+     *
+     * @param destinationFolder Where to store the project file
+     * @param name The name of the project
+     * @param instrumentSources The instruments to store, up to 128
+     * @throws IOException Could not store the file
+     */
+    private void createProject (final File destinationFolder, final String name, final List<IInstrumentSource> instrumentSources) throws IOException
+    {
+        List<IInstrumentSource> instruments = instrumentSources;
+        if (instruments.isEmpty ())
+            return;
+        final int numInstruments = instruments.size ();
+        if (numInstruments > MPC3ProjectFile.MAX_TRACKS)
+        {
+            instruments = instruments.subList (0, MPC3ProjectFile.MAX_TRACKS);
+            this.notifier.logError ("IDS_ERR_LIMITED_INSTRUMENTS", Integer.toString (MPC3ProjectFile.MAX_TRACKS), Integer.toString (numInstruments));
+        }
+
+        final String projectName = SafeFileNames.create (name);
+        final File projectFile = this.createUniqueFilename (destinationFolder, projectName, "xpj");
+
+        // The samples of all tracks live in one folder next to the project file - WAV ending needs
+        // to be upper case!
+        final String projectFileName = projectFile.getName ();
+        final File projectDataFolder = new File (destinationFolder, projectFileName.substring (0, projectFileName.length () - ".xpj".length ()) + MPC3ProjectFile.PROJECT_DATA_SUFFIX);
+        safeCreateDirectory (projectDataFolder);
+
+        final MPC3ProjectFile project = new MPC3ProjectFile ();
+        for (final IInstrumentSource instrumentSource: instruments)
+        {
+            if (this.isCancelled ())
+                return;
+
+            instrumentSource.clipKeyRange ();
+            final int numKeygroups = project.addTrack (instrumentSource);
+            if (numKeygroups > 128)
+                this.notifier.logError (IDS_MPC_MORE_THAN_128_KEYGROUPS, Integer.toString (numKeygroups));
+
+            // The samples are written before the next track is added, since a multi-sample used
+            // by several instruments gets other sample names for each track
+            this.writeSamples (projectDataFolder, instrumentSource.getMultisampleSource (), ".WAV");
+        }
+
+        this.notifier.log (IDS_NOTIFY_STORING, projectFile.getAbsolutePath ());
+        writeJsonFile (projectFile, MPC3ProjectFile.HEADER_DATA_TYPE, MPCKeygroupConstants.PROJECT_FILE_VERSION, MPCKeygroupConstants.PROJECT_PLATFORM, project.createJson ());
 
         this.progress.notifyDone ();
     }
@@ -120,23 +220,10 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
         final MPC3TrackFile.TrackDocument document = new MPC3TrackFile (this.settingsConfiguration.getLayerLimit ()).create (multisampleSource, sampleName);
         if (document.numKeygroups () > 128)
-            this.notifier.logError ("IDS_MPC_MORE_THAN_128_KEYGROUPS", Integer.toString (document.numKeygroups ()));
+            this.notifier.logError (IDS_MPC_MORE_THAN_128_KEYGROUPS, Integer.toString (document.numKeygroups ()));
 
-        this.notifier.log ("IDS_NOTIFY_STORING", multiFile.getAbsolutePath ());
-        try (final Writer writer = new OutputStreamWriter (new GZIPOutputStream (new FileOutputStream (multiFile)), StandardCharsets.UTF_8))
-        {
-            writer.write (MPC3TrackFile.HEADER_MAGIC);
-            writer.write ('\n');
-            writer.write (MPCKeygroupConstants.TRACK_FILE_VERSION);
-            writer.write ('\n');
-            writer.write (MPC3TrackFile.HEADER_DATA_TYPE);
-            writer.write ('\n');
-            writer.write (MPC3TrackFile.HEADER_ENCODING);
-            writer.write ('\n');
-            writer.write (MPCKeygroupConstants.TRACK_FILE_PLATFORM);
-            writer.write ('\n');
-            writer.write (document.json ());
-        }
+        this.notifier.log (IDS_NOTIFY_STORING, multiFile.getAbsolutePath ());
+        writeJsonFile (multiFile, MPC3TrackFile.HEADER_DATA_TYPE, MPCKeygroupConstants.TRACK_FILE_VERSION, MPCKeygroupConstants.TRACK_FILE_PLATFORM, document.json ());
 
         // The samples live in a folder next to the track file - WAV ending needs to be upper case!
         final String trackFileName = multiFile.getName ();
@@ -145,6 +232,36 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         this.writeSamples (trackDataFolder, multisampleSource, ".WAV");
 
         this.progress.notifyDone ();
+    }
+
+
+    /**
+     * Write a MPC 3 JSON file (track or project): a GZIP compressed text with 5 header lines
+     * followed by the JSON document.
+     *
+     * @param file The file to write
+     * @param dataType The data type of the header
+     * @param version The firmware version of the header
+     * @param platform The platform of the header
+     * @param json The JSON document
+     * @throws IOException Could not store the file
+     */
+    private static void writeJsonFile (final File file, final String dataType, final String version, final String platform, final String json) throws IOException
+    {
+        try (final Writer writer = new OutputStreamWriter (new GZIPOutputStream (new FileOutputStream (file)), StandardCharsets.UTF_8))
+        {
+            writer.write (MPC3TrackFile.HEADER_MAGIC);
+            writer.write ('\n');
+            writer.write (version);
+            writer.write ('\n');
+            writer.write (dataType);
+            writer.write ('\n');
+            writer.write (MPC3TrackFile.HEADER_ENCODING);
+            writer.write ('\n');
+            writer.write (platform);
+            writer.write ('\n');
+            writer.write (json);
+        }
     }
 
 
@@ -199,7 +316,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
         final int size = calcInstrumentNumber (keygroupsMap) - 1;
         if (size > 128)
-            this.notifier.logError ("IDS_MPC_MORE_THAN_128_KEYGROUPS", Integer.toString (size));
+            this.notifier.logError (IDS_MPC_MORE_THAN_128_KEYGROUPS, Integer.toString (size));
         XMLUtils.addTextElement (document, programElement, MPCKeygroupTag.PROGRAM_NUM_KEYGROUPS, Integer.toString (size));
 
         return this.createXMLString (document);

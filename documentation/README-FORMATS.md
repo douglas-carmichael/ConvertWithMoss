@@ -19,6 +19,17 @@ If there are no metadata fields (category, creator, etc.) specified in the forma
 
 ## Common Destination Options
 
+### Sample File Format
+
+Formats whose samples can also be stored in other audio file formats than WAV offer the option *Sample Files - Audio file format* to select it. Only formats are offered which are documented to be supported by the respective sampler. The format is set on the command line with the parameter *&lt;prefix&gt;SampleFileFormat*, e.g. `-p DecentSamplerSampleFileFormat=FLAC`.
+
+* WAV: The default.
+* AIFF: Uncompressed like WAV. The options of the [WAV Chunk Information](#wav-chunk-information) are applied accordingly: the instrument and sample (loop) information is written to the Instrument and Marker chunks, the metadata texts to the Author and Annotation chunks.
+* CAF: Uncompressed like WAV. The instrument and sample (loop) information is written to the Instrument and Region chunks, the metadata texts to the Information chunk.
+* FLAC: Loss-less compressed. FLAC files carry no instrument or loop information, which is no problem since the formats which offer it store this information in their preset files.
+
+AIFF and FLAC samples are written with integer samples of at most 24 bit, 32-bit samples (also floating point ones) are converted to 24 bit.
+
 ### WAV Chunk Information
 
 If the format uses WAV files to store the samples, the following options to additionally write metadata information to the respective chunks are available:
@@ -50,8 +61,9 @@ The following multi-sample formats are supported:
 * [Akai MPC60](#akai-mpc60) - read only
 * [Akai MPC500/MPC1000/MPC2500](#akai-mpc500mpc1000mpc2500) - read only
 * [Akai MPC2000/MPC2000XL/MPC3000](#akai-mpc2000mpc2000xlmpc3000) - read only
+* [Akai S612/S700/X7000 QuickDisk image](#akai-s612s700x7000-quickdisk-image) - read only
 * [Akai S900/S950 image](#akai-s900s950-series-disk-image) - read only
-* [Akai S1000/S3000 image](#akai-s1000s3000-series-disk-image) - read only
+* [Akai S1000/S3000 image](#akai-s1000s3000-series-disk-image)
 * [Arturia Synclavier V](#arturia-synclavier-v)
 * [Audiomodern Soundbox format](#audiomodern-soundbox)
 * [Bitwig Multisample](#bitwig-multisample)
@@ -60,6 +72,7 @@ The following multi-sample formats are supported:
 * [DecentSampler](#decentsampler)
 * [discoDSP Bliss](#discodsp-bliss)
 * [Downloadable Sounds (DLS)](#downloadable-sounds-dls) - read only
+* [Dream SAM9407 Sound Bank](#dream-sam9407-sound-bank) - read only
 * [Elektron Tonverk Multisample & Preset](#elektron-tonverk)
 * [E-mu Emulator](#e-mu-emulator)
 * [E-mu Emulator II](#e-mu-emulator-ii)
@@ -72,6 +85,7 @@ The following multi-sample formats are supported:
 * [Expert Sleepers disting EX](#expert-sleepers-disting-ex)
 * [Fairlight CMI Voice](#fairlight-cmi-voice)
 * [FL Studio DirectWave](#fl-studio-directwave)
+* [GigaStudio/GigaSampler](#gigastudiogigasampler)
 * [Groove Synthesis 3rd Wave](#groove-synthesis-3rd-wave)
 * [ISLA S2400](#isla-s2400)
 * [ISO/IMG Files](#isoimg-files)
@@ -80,6 +94,7 @@ The following multi-sample formats are supported:
 * [Kurzweil K2000/K2500/K2600](#kurzweil-k2000k2500k2600)
 * [Kurzweil PC3/Forte](#kurzweil-pc3forte)
 * [Logic EXS24](#logic-exs24)
+* [Native Instruments Battery](#native-instruments-battery)
 * [Native Instruments Kontakt](#native-instruments-kontakt)
 * [Native Instruments Maschine](#native-instruments-maschine)
 * [Polyend Tracker](#polyend-tracker)
@@ -89,12 +104,13 @@ The following multi-sample formats are supported:
 * [Roland MV-8000/MV-8800](#roland-mv-8000mv-8800)
 * [Roland S-10 Series](#roland-s-10-series) - read only
 * [Roland S-50 Series](#roland-s-50-series) - read only
-* [Roland S-770 Series](#roland-s-770-series) - read only
+* [Roland S-770 Series](#roland-s-770-series)
 * [Roland SP-404MK2](#roland-sp-404mk2)
 * [Roland ZEN-Core](#roland-zen-core)
 * [Sample files (AIFF, CAF, FLAC, NCW, OGG, WAV)](#sample-files-aiff-caf-flac-ncw-ogg-wav)
 * [Sequential Prophet X](#sequential-prophet-x)
 * [SFZ](#sfz)
+* [SoundFont 1](#soundfont-1) - read only
 * [SoundFont 2](#soundfont-2)
 * [Spectrasonics Omnisphere 3](#spectrasonics-omnisphere-3)
 * [Synclavier Regen](#synclavier-regen)
@@ -167,9 +183,12 @@ A performance is written as a Live Set (*.als) in such a project folder with one
 
 Round-robin is supported in both representations: the native round-robin flag of Live 12 and the classic Sampler way of spreading the cycles across the sample-select (selector) ranges of otherwise identical zones. When writing, the selector representation is used whenever the native flag is not available (Ableton 11) or does not apply (only some of the groups alternate); at the default selector position only the first cycle is heard and the other cycles can be reached by modulating the sample selector.
 
+Sampler has no key-switches. When writing, each key-switch (articulation) gets its own slice of the selector range in ascending order of the key-switches (e.g. 0-41, 42-84 and 85-127 for 3 key-switches) and the articulation is chosen with the Sample Selector, which is set to the slice of the default articulation. Round-robin cycles which are stored as selector ranges are split further inside of the slice of their articulation. The log lists the range of each articulation. When reading, selector ranges are only interpreted as round-robin cycles.
+
 ### Destination Options
 
 * Option to set the *Ableton Version*. Setting it to *12* will add additional Round-Robin information (but cannot be loaded in Ableton 11).
+* [Sample File Format](#sample-file-format): WAV, AIFF or FLAC.
 
 ## Akai AKP/AKM (S5000/S6000/Z4/Z8/MPC4000)
 
@@ -190,6 +209,15 @@ Each written program is stored in its own folder together with its samples (16-b
 * The lowest note of a key-group is 21 (A0). Zones below are limited to it.
 * The envelopes, the filter and the modulation amounts are set per key-group, the velocity sensitivity, the pitch-bend range and the LFOs per program. They are taken from the first zone of the key-group respectively the program. The pitch LFO is mapped to LFO 1, the filter and volume LFOs to LFO 2 (the volume LFO is dropped if it differs from the filter LFO).
 
+## Akai S612/S700/X7000 QuickDisk image
+
+The Akai S612 (1985) and its successors S700 (rack) and X7000 (keyboard, 1986) are 12-bit samplers which store their sounds on 2.8" QuickDisks. The S700 and the X7000 are the same sampler and write the same disks; they also load the disks of the S612. These samplers are not related to the Roland S-7xx series. A QuickDisk side holds a single sample. The disks get onto a computer as images of the HxC floppy emulator or FlashFloppy (Gotek) in the QuickDisk format (*.qd*), which hold the raw MFM track of a disk side. The format is described in *documentation/design/AKAI_S700_X7000_FORMAT.md* and *AKAI_S612_FORMAT.md*.
+
+When reading, one disk becomes one multi-sample with one zone:
+
+* S700/X7000 disk: the sample with its start, end and loop (forward, alternating or a drum trigger which plays to its end), its sample rate (one of the 41 rates of the sampler from 3.9 to 39.6 kHz), root key and fine tuning, and its key range, transposition and constant pitch from the first of the 32 programs in which the sample is used. The sound settings are converted as measured on an X7000: the loudness (0.345 dB per step) and its velocity sensitivity, the 6-pole low-pass filter (306 Hz to 16.2 kHz) and its velocity sensitivity, the release time and the vibrato (speed, depth, delay and the modulation wheel). A disk holds the key ranges of its sample only, the programs of a bank which spans several disks are not combined. Many sounds decay within the sample memory and keep the loop which the sampler sets by default over the last 17 samples, which only repeats the silence after the sound; such a loop (more than 34 dB below the peak of the sample) is left out.
+* S612 disk: the sample at 31,250 Hz on the keys 36-96, with its start, end and loop (forward or alternating), its transposition and fine tuning (1/8 semi-tone steps); the S612 plays the sample with its recorded pitch on key 72 minus the transposition. Its filter, decay and LFO are converted in the same way as the X7000 does when it loads a disk of the S612.
+
 ## Akai S900/S950 series disk image
 
 The Akai S900 is a 12-bit sampler, with a variable sample rate from 7.5 kHz through to 40 kHz. Up to 32 samples can be created and stored to disk along with any edit settings. An expanded version, the Akai S950, was released in 1988 alongside the higher end S1000. The S950 soon followed the S900 and offered increased memory and sampling rates. The sample rate was now variable from 7.5 to 48kHz and it could hold up to 99 samples in memory. Memory could be expanded from 750KB to 2.25MB. Unlike the S1000 series, the S900 series allows a sample to loop alternating forwards and backwards.
@@ -202,9 +230,30 @@ The Akai S900 is a 12-bit sampler, with a variable sample rate from 7.5 kHz thro
 
 The Akai S1000 and S3000 series are landmark professional digital samplers first introduced by Akai in the late 1980s and early 1990s. The S1000 became widely adopted in studios and electronic music production for its 16-bit PCM sampling, extensive on-board editing, and reliable MIDI integration. The S3000 series built on that legacy with expanded memory, improved filtering, and more advanced modulation and layering capabilities, offering deeper sound design flexibility.
 
-The CD format used with the S1000/S3000 series was a proprietary Akai CD-ROM structure built on standard ISO-9660 physical media but organized according to Akai’s own disk architecture. Data was stored as 16-bit linear PCM sample files along with separate program and keygroup parameter data, arranged in volumes that the sampler’s operating system could index via SCSI. Unlike generic audio CDs (Red Book), these discs were data CDs containing structured directories and allocation tables specific to Akai’s file system, enabling direct loading of samples, programs, and partitions into memory. While ConvertWithMoss cannot directly read the CDs, it can read images created from them with other tools (normally named *.iso). There is no write support.
+The CD format used with the S1000/S3000 series was a proprietary Akai CD-ROM structure built on standard ISO-9660 physical media but organized according to Akai’s own disk architecture. Data was stored as 16-bit linear PCM sample files along with separate program and keygroup parameter data, arranged in volumes that the sampler’s operating system could index via SCSI. Unlike generic audio CDs (Red Book), these discs were data CDs containing structured directories and allocation tables specific to Akai’s file system, enabling direct loading of samples, programs, and partitions into memory. While ConvertWithMoss cannot directly read the CDs, it can read images created from them with other tools (normally named *.iso) and it can write such images, which can be burned on a CD-ROM or used with a SCSI emulator (e.g. ZuluSCSI, BlueSCSI or SCSI2SD).
 
 Programs of a volume which share their MIDI program number (on the same MIDI channel) are combined into one multi-sample with one group per program: selecting that program number on the sampler activates all of them, so they always sound layered. Many CD-ROMs build their final patches this way from 2 or 3 component programs, e.g. 'DIGIJAZZ A' + 'DIGIJAZZ B' become the multi-sample 'DIGIJAZZ'. Zones with an upper velocity of 0 are skipped: a velocity of 0 is a note-off and can never trigger them - they are used to mute the layers which belong to the partner program and to carry copyright information.
+
+### Source Options
+
+* Combine layered programs (same MIDI program number) into one multi-sample: If enabled (the default), the programs which play layered are combined into one multi-sample with one group per program as described above. If disabled, each program becomes a multi-sample of its own. On the command line use the parameter `S1000CombineLayeredPrograms` with the value `1` or `0` (`ISOCombineLayeredPrograms` for the ISO/IMG detector).
+
+### Writing
+
+Each converted multi-sample is written into its own volume, which is named after it and contains its programs and samples. All volumes of a conversion are written into one image (*.iso*); if a library name is set the image is named after it otherwise one image is created for each multi-sample. The volumes are distributed over as many partitions of up to 60MB as required (at most 9, the image is at most 512MB like the commercial CD-ROMs). If the image is full, the remaining multi-samples are not written and listed in the log.
+
+* All groups of a multi-sample are combined into one program. If the option *Write each group as a separate program* is enabled, each group becomes a program of its own instead. All programs of a volume share the MIDI program number 1 and therefore play layered.
+* The zones of a program which have the same key range are combined into one key-group, which plays up to 4 samples (velocity layers). Stereo samples are split into a left and a right mono sample (named with the suffixes -L and -R) which are panned hard left and right and occupy 2 of the 4 samples. If a key range requires more than 4 samples or a program more than 99 key-groups, additional programs are created which are layered on top.
+* The lowest key of a key-group is C0 (24). If a program contains lower keys, the program is transposed with its octave shift if possible. Otherwise, the key ranges are clipped to start at C0 and zones which lie completely below it are removed.
+* The samples are converted to 16-bit. Samples with a sample rate above 44.1kHz are down-sampled to 44.1kHz, samples below 22.05kHz are up-sampled to 22.05kHz.
+* Names are converted to the 12 characters of the Akai character set (upper case letters, digits, space and the characters # + - .).
+* A volume can contain at most 125 (S1000) resp. 509 (S3000) programs and samples. Zones which do not fit are dropped. The samplers can be expanded to at most 32MB of sample memory; a note is logged if a volume requires more.
+* Written are the key and velocity ranges, the root key, the tuning, the key tracking, the volume and panning, the first loop (forwards only) and one-shot zones, the amplitude envelope, the low-pass filter with its envelope (envelope 2), the pitch envelope (if the filter does not use envelope 2), the velocity to volume and to filter cutoff, the pitch-bend range, the polyphony and the vibrato (LFO 1 to pitch).
+
+### Destination Options
+
+* Target Sampler: *S1000/S1100* writes S1000 volumes, programs and samples, which can be loaded by all samplers of the S1000 and S3000 series and the Z4/Z8. *S3000/S3200/S2000/S2800/CD3000* writes the S3000 format, which additionally stores the waveform of the vibrato LFO, the filter resonance and the pitch-bend down range. On the command line use the parameter `S1000TargetFormat` with the value `s1000` or `s3000`.
+* Write each group as a separate program: Disabled by default, which combines all groups of a multi-sample into one program (plus additional layered programs if the limits of a program are exceeded). If enabled, each group is written as a program of its own, which keeps the names of the groups and their program settings (e.g. the vibrato and the pitch-bend range) but requires more programs. On the command line use the parameter `S1000WriteGroupsAsPrograms` with the value `1` or `0`.
 
 ## Akai MESA
 
@@ -221,19 +270,24 @@ A MPC Keygroup or MPC Drum setup is stored in a folder. It contains a descriptio
 A track file (*.xty) is a MPC v3 specific file that saves all settings, samples, macros, FX and MIDI data associated with a track. A track consists of two elements; the track file itself and a trackData folder containing the samples used within the track (ending with '_\[TrackData\]'). If the track contains a keygroup it is extracted as a multi-sample source.
 A project file (*.xpj) contains all track and project settings. All tracks which contain a keygroup are extracted as a multi-sample source.
 
+If 'Performance' is selected as the source type, project and track files are read as performances: each track which contains a keygroup becomes one instrument with the MIDI input channel ('All' or 1-16), the volume and panorama of the track mixer and the transposition of the keygroup.
+
 ### Source Options
 
 * Ignore Loops: There are XPM files which do not contain loops but the related WAV files do (seems to happen with the MPC Autosampler). ConvertWithMoss uses the loops from the WAV files in that case. This might not be what you intended if a multi-sample should be one-shot. Enable this option to ignore the loops.
 
 ### Destination Options
 
-* Output Format: Writes either a MPC 2 keygroup - a folder with the description file (.xpm) and the samples - or a MPC 3 track file (.xty) with its sample folder (ending with '_\[TrackData\]'). The track files replicate the complete 'SerialisableTrackData' structure of files written by MPC firmware 3.7 - all 128 instrument slots with their layers, the key-group performance controls and the sample list - but have not been verified in the MPC 3 software itself yet; reports welcome.
-* Limit layers to: MPC Firmware 3.4 increased the number of possible layers in a keygroup to 8. This option allows you to choose between 4 (for older firmware revisions) or 8.
+* Output Format (only shown if 'Preset' is selected as the destination type): Writes either a MPC 2 keygroup - a folder with the description file (.xpm) and the samples - or a MPC 3 track file (.xty) with its sample folder (ending with '_\[TrackData\]'). The track files replicate the complete 'SerialisableTrackData' structure of files written by MPC firmware 3.7 - all 128 instrument slots with their layers, the key-group performance controls and the sample list - but have not been verified in the MPC 3 software itself yet; reports welcome.
+* If 'Performance' is selected as the destination type, a MPC 3 project file (.xpj) is written with its sample folder (ending with '_\[ProjectData\]'), independent of the Output Format. Each instrument becomes one keygroup track with its MIDI input channel, volume, panorama and transposition.
+* If 'Preset Library' is selected as the destination type, all multi-samples are written as keygroup tracks into one MPC 3 project file (.xpj) with its sample folder, independent of the Output Format. The tracks receive on all MIDI channels. The projects are based on an empty project written by the MPC 3.10 software and require MPC firmware/software 3.10 or later.
+* Limit layers to (only shown if 'Preset' is selected as the destination type): MPC Firmware 3.4 increased the number of possible layers in a keygroup to 8. This option allows you to choose between 4 (for older firmware revisions) or 8. Projects (Preset Library, Performance) always use 8 layers since they require MPC 3.10.
 
 ### Destination Restrictions
 
 * A round robin or random keygroup can only contain up to 4/8 layers (groups), since the MPC picks one of the layers of a keygroup. An error is displayed in this case but the file is converted anyway.
 * Only 128 keygroups are allowed. An error is displayed in this case but the file is written anyway but might not be loadable.
+* A project contains up to 128 keygroup tracks; further instruments are not written. A track has no fine tuning, it is added to the tuning of the samples.
 
 ## Akai MPC60
 
@@ -284,13 +338,15 @@ It supports multiple groups, key and velocity crossfades as well as several meta
 
 The parser supports all information from the format except the group color and select parameters 1 to 3, which are not mappable.
 
+The format has no key-switches. When writing, each key-switch (articulation) gets its own slice of the select range (`<select>`) and the articulation is chosen with the Select parameter of the Sampler, which can be controlled directly, automated or modulated. Since the position of the Select parameter is not stored in the file, the default articulation gets the first slice and is heard with the Select parameter at its minimum; the others follow in ascending order of their key-switches. The log lists the range of each articulation. When reading, the select range is ignored.
+
 This converter supports (split) stereo uncompressed and IEEE float 32 bit formats for the WAV files.
 
 ## Casio FZ-1/FZ-10M/FZ-20M
 
 The Casio FZ series are 16-bit samplers from 1987 with a built-in 3.5" floppy drive. The implementation follows the official 'FZ-1 Data Structures' documentation from Casio.
 
-As a source, floppy disk images (*.img*, raw 1,310,720 bytes, or *.hfe* for HxC/Gotek floppy emulators) as well as bare dump files (*.fzf* full dump, *.fzv* voice, *.fzb* bank - both with a file head and in the head-less layout of the *fzdump* utility, in which the circulating libraries like the factory library come) are read. Each bank of a dump becomes one multi-sample: its areas define the key splits, velocity splits, area volumes and the root keys; the voices provide the 16-bit samples (36, 18 or 9 kHz) with their sustain loop, loop cross-fade, pitch correction, play mode (normal or reversed), the velocity to amplitude depth, the amplitude and filter envelopes and the filter with its resonance. Dumps without a bank become one multi-sample from the key ranges of the voices. The pitch bend range is read from the effect parameters. The envelope rates and the filter cutoff of the FZ have no documented unit, they are converted with an approximated law.
+As a source, floppy disk images (*.img*, raw 1,310,720 bytes, or *.hfe* for HxC/Gotek floppy emulators) as well as bare dump files (*.fzf* full dump, *.fzv* voice, *.fzb* bank - both with a file head and in the head-less layout of the *fzdump* utility, in which the circulating libraries like the factory library come) are read. Files which span several disks are merged automatically if the disk images are in the same folder. Each bank of a dump becomes one multi-sample: its areas define the key splits, velocity splits, area volumes and the root keys; the voices provide the 16-bit samples (36, 18 or 9 kHz) with their sustain loop, loop cross-fade, pitch correction, play mode (normal or reversed), the velocity to amplitude depth, the amplitude and filter envelopes and the filter with its resonance. Dumps without a bank become one multi-sample from the key ranges of the voices. The pitch bend range is read from the effect parameters. The envelope rates and the filter cutoff of the FZ have no documented unit, they are converted with an approximated law.
 
 As the destination, a ready-to-use floppy disk image (*.img*) with one full dump file is written, which can be written to a disk or copied to a floppy emulator. The zones become the areas of a bank with one voice each (up to 64). Samples are converted to 16-bit mono; their sample rate is kept and the difference to the closest FZ hardware rate is compensated with the pitch parameter of the voice, so the samples are stored without any loss. If the samples do not fit onto the 1.25 MB of a floppy disk, zones are dropped from the end with an error message. Writing has not been verified on real hardware yet.
 
@@ -306,6 +362,13 @@ The output formats use a XML format and keep the samples separate. There followi
 
 
 The two LFOs are converted from and to the entries of the modulation table which route them to the pitch (vibrato), the volume (tremolo) and the filter frequency, incl. the modulation wheel as the via source of such an entry, which scales the modulation between the amount and the via amount. The wave form, rate, fade-in, start position, key sync and amplitude of the LFOs are converted; a tempo synchronized rate is read as the rate in Hertz, the wave form Exponent as a triangle.
+
+Key-switches are read and written as group switchers (`<switcher>`, TX16Wx Professional only). A group with a key-switch plays if its key was the last one pressed in the key-switch range (the 'last' condition). When writing, the key-switch range covers all key-switches and the default key is set in every switcher. When reading, a range of 'last' keys uses its lowest key; all other conditions of a switcher (down, up, previous, random, BPM, sequence, modulation source) are ignored and logged.
+
+### Destination Options
+
+* [Sample File Format](#sample-file-format): WAV, AIFF or FLAC.
+
 ## DecentSampler
 
 The Decent Sampler plugin is a free (but closed source) sample player plugin that allows you to play sample libraries in the DecentSampler format (files with extensions: dspreset, dsproduct and dslibrary). See https://www.decentsamples.com/product/decent-sampler-plugin/
@@ -321,6 +384,8 @@ There are no metadata fields (category, creator, etc.) specified in the format. 
 
 A pitch LFO (vibrato) is converted as an `<lfo>` bound to the group tuning, carrying its rate (in Hertz), depth and delay. The oscillator's fade-in has no equivalent and is dropped, and the waveform is mapped to the nearest of sine, square and saw. A volume LFO (tremolo) is converted as an `<lfo>` bound to the group volume in the same way; since the volume parameter is linear, the depth in decibels is translated into the linear swing whose lowest point lies that many decibels below full volume.
 
+Key-switches are read and written. DecentSampler has no dedicated key-switch setting, a key-switch is a MIDI note (`<note>` in the `<midi>` section) whose bindings enable the groups of an articulation and disable the groups of the others. When reading, notes whose bindings all switch groups on or off (by their index or tags) with a fixed value are recognized as key-switches, the names are taken from the options of a menu which switch the same groups and the default is the key-switch whose groups are enabled when the preset is loaded. A group which is enabled by several key-switches always plays. When writing, a note is created for each key-switch, only the groups of the default key-switch are enabled and the keys of the key-switches are colored on the keyboard, each with a different color (unless the template already colors the keyboard). Since coloring disables the highlighting of the playable keys, they are colored as well.
+
 ### Source Options
 
 * Create one multi-sample per group: Creates a separate multi-sample for each group instead of one multi-sample which contains all groups. Intended for presets which contain several alternative kits or articulations as groups and switch between them via their user interface (only one group is enabled at a time). Disabled groups are converted as well when this option is enabled; when it is off, only the enabled groups are converted.
@@ -332,6 +397,7 @@ A pitch LFO (vibrato) is converted as an `<lfo>` bound to the group tuning, carr
 * Make monophonic: Restricts the sound to 1 note, use e.g. for lead sounds. If it is disabled, the polyphony of the source is applied instead (if it has one).
 * Add low-pass filter to all groups if none is present: This always adds a low-pass filter on a group level, if no filter is present yet in the source material. Enable it if you want to have controls for a filter envelope in your template.
 * Template and resources folder: Allows to modify the UI and effects section of the presets (see below).
+* [Sample File Format](#sample-file-format): WAV, AIFF or FLAC.
 * Options to write/update [WAV Chunk Information](#wav-chunk-information).
 
 A one-shot is written by switching off the amplitude envelope of its samples (ampEnvEnabled), unless a sample is looped, since it would never stop then. The samples of an exclusive group carry a tag by which they silence each other (silencedByTags).
@@ -358,12 +424,21 @@ Bliss is a multi-platform (Windows, MacOS & Linux) sampler by discoDSP (https://
 It provides support for multi-samples and a bank system (containing up to 128 patches).
 Both the program (.zbp) as well as the bank (.zbb) are stored as monoliths (zipped) with a XML description file and all samples. The samples are stored in FLAC format (16/24 bit). The full format specification is available here: https://github.com/reales/bliss-format.
 
+Key-switches (Bliss 3.8 or later) are read and written. A zone with a key-switch (`sw_last`) plays only if its key-switch was the last one played in the key-switch range (`sw_lokey` to `sw_hikey`), zones without a key-switch always play. The format defines neither a default key-switch nor names for the key-switches, therefore they get lost when writing.
+
 ## Downloadable Sounds (DLS)
 
 The DLS format (*.dls) is a standardized file format developed for storing and distributing collections of digital musical instrument sounds, enabling their use in software synthesizers and hardware devices compatible with the MIDI protocol. It encapsulates audio samples, instrument definitions, articulations, and performance parameters into a single file. Developed in the 1990s initially by the Interactive Audio Special Interest Group (IASIG) and later standardized by the MIDI Manufacturers Association (MMA), with the first formal specification released in 1999.
 There is no write support.
 
 The amplitude and pitch envelopes, the sample loops and a pitch LFO (vibrato) are read. The vibrato's depth, its frequency (converted from absolute pitch cents to Hertz) and its start delay are carried over to the pitch LFO. Only a connection which is not modulated by a controller is read as the vibrato; the format normally contains a second one controlled by the modulation wheel, which is the amount the wheel can dial in and would sound permanently if it were converted. A volume LFO (tremolo) is read from an uncontrolled connection of the oscillator to the gain under the same rule; it shares the frequency and delay of the vibrato since the format has only one modulation oscillator.
+
+## Dream SAM9407 Sound Bank
+
+The sound banks (*.94b*) of the Dream SAM9407 synthesizer chip and its compatibles, which were used on sound cards like the Guillemot Maxi Studio ISIS / Maxi Sound 64 Home Studio, the Terratec EWS64 and the Hoontech SoundTrack. A bank contains instruments (programs) and drum sets with their samples (16 bit, 44.1kHz). Each instrument and drum set becomes a multi-sample, named after the bank with the bank (variation) and program number.
+
+The format is not documented, it was reverse-engineered (see *documentation/design/DREAM_SAM9407_94B_FORMAT.md*). The samples, key and velocity ranges, layers, loops and the tuning are converted, the envelopes, filter and other sound parameters are not (they are not decoded). Instruments which use FM synthesis or samples in the ROM of the sound card cannot be converted, these zones are skipped.
+There is no write support.
 
 ## Elektron Tonverk
 
@@ -385,6 +460,7 @@ Furthermore, even this basic setup has some limitations:
 #### Destination Options
 
 * Re-sample to 24bit/48kHz: If enabled, samples will be resampled to 24bit and 48kHz. While the device can play other resolutions as well, there are reports of issues when you do so.
+* [Sample File Format](#sample-file-format): WAV or AIFF.
 
 ### Preset (.tvpst)
 
@@ -407,6 +483,7 @@ Note: the Tonverk stores envelope times and the filter cut-off frequency as norm
 * Remove category tag at name start: If enabled, a category tag written in upper case at the start of the name is removed from the preset name, e.g. 'PAD Poly800 Better Than a 106' is written as 'Poly800 Better Than a 106', since the display of the Tonverk shows only the start of a long name. The tag still sets the category and the tags of the preset. Off by default.
 * Number presets starting at: If a number is entered, the presets get a three digit number in front of their name like the factory presets, e.g. '176 Poly800 Better Than a 106' (the factory presets use the numbers 001 to 175). The numbering starts with this number for every conversion and follows the order in which the presets are converted, which is the alphabetical order of the source files. Since the preset folder of the Tonverk has no sub-folders, this keeps the presets of a library together. Empty by default (no numbers). CLI: `TonverkFirstPresetNumber=176`.
 * Re-sample to 24bit/48kHz: If enabled, samples will be resampled to 24bit and 48kHz. While the device can play other resolutions as well, there are reports of issues when you do so.
+* [Sample File Format](#sample-file-format): WAV or AIFF.
 
 ## E-mu Emulator
 
@@ -599,11 +676,44 @@ Written files have not been tested on real Fairlight hardware yet.
 
 DirectWave is the software sampler of Image-Line's FL Studio; FL Studio Mobile plays its programs as well. A program is stored in a DWP file, a bank of programs in a DWB file. When a program is saved with the *Monolithic file* option disabled, the samples are stored as WAV files in a folder named like the program.
 
-As a source, DWP programs are read from their binary structure (see DIRECTWAVE_DWP_FORMAT.md in the design documentation): name, key/velocity ranges, root, tuning (semitones and cents), gain, panning, loop (all five loop modes including one-shot and loop-until-release), amplitude envelope, filter, pitch LFO (vibrato) and volume LFO (tremolo) of each zone (the sample chunks of the WAV files are used as the loop fall-back). The cutoff law of the filter was measured by listening (45 Hz to 20 kHz, exponential); the time law of the envelope knobs was measured the same way. The samples are searched next to the DWP file and in the sub-folder named like the program. Monolithic programs, which carry their samples inside the DWP file (FLAC compressed or as uncompressed PCM, which is what older versions of DirectWave wrote), are read as well. For files without the known binary structure (e.g. DWB banks) the mapping is reconstructed from the names of the sample files, which supports both the names written when sampling a plugin (e.g. *Piano 4xCycles_C5_100_2.wav*, round-robin cycles become groups) and the Automap tokens documented in the DirectWave manual (e.g. *sample_C4+KA3-F#4+V64-95.wav*). Note that DirectWave note names follow the FL Studio convention where the middle C (MIDI note 60) is called C5.
+As a source, DWP programs are read from their binary structure (see DIRECTWAVE_DWP_FORMAT.md in the design documentation): name, key/velocity ranges, root, tuning (semitones and cents), gain, panning, loop (all five loop modes including one-shot and loop-until-release), amplitude envelope, filter, pitch LFO (vibrato) and volume LFO (tremolo) of each zone (the sample chunks of the WAV files are used as the loop fall-back). The cutoff law of the filter was measured by listening (45 Hz to 20 kHz, exponential); the time law of the envelope knobs was measured the same way. The samples are searched next to the DWP file and in the sub-folder named like the program. Monolithic programs, which carry their samples inside the DWP file (FLAC compressed or as uncompressed PCM), are read as well. A DWB bank contains up to 128 programs with the same structure: each program of the bank which contains samples becomes one multi-sample (if several programs have the same name, the number of their slot is appended, e.g. *Piano 003*). If 'Performance' is selected as the destination type, only DWB files are used as sources and each bank becomes one performance: every MIDI channel which plays a program with samples becomes one instrument with the MIDI channel, volume (multiplied by the expression), panning, mute and solo of the channel; the pitch-bend range of the channel is applied to all zones of its program. For files without the known binary structure the mapping is reconstructed from the names of the sample files, which supports both the names written when sampling a plugin (e.g. *Piano 4xCycles_C5_100_2.wav*, round-robin cycles become groups) and the Automap tokens documented in the DirectWave manual (e.g. *sample_C4+KA3-F#4+V64-95.wav*). Note that DirectWave note names follow the FL Studio convention where the middle C (MIDI note 60) is called C5.
 
-As a destination, one monolithic DWP file is written per instrument, i.e. a single self-contained file which carries all its samples as FLAC compressed audio. FL Studio Desktop loads it directly and for FL Studio Mobile it only needs to be copied into its user files. The DWP structure carries name, key/velocity ranges, root, tuning (the semitones are applied to the root key, the cents are written as the fine tuning), gain, panning, loop, amplitude envelope, a low-pass/high-pass/band-pass/notch filter and the two zone LFOs (LFO 1 modulates the pitch, LFO 2 the volume) per zone. Only the first round-robin cycle is kept since trigger groups cannot be written.
+As a destination, one DWP file is written per instrument. By default it is monolithic, i.e. a single self-contained file which carries all its samples as FLAC compressed audio. FL Studio Desktop loads it directly and for FL Studio Mobile it only needs to be copied into its user files. If the *Monolithic file* option is disabled, the samples are written as WAV files with the resolution of the source (e.g. 16 or 24 bit) into a folder named like the program next to the DWP file, which is the layout of FL Studio Desktop. Keep the DWP file and the folder together; they can be moved to any other location as long as the folder keeps its name.
+
+If 'Performance' is selected as the destination type, a DWB bank is written. Each instrument becomes the program in the slot of its MIDI channel and the channel plays it with the volume, panning, mute and solo of the instrument; the pitch-bend range of the channel is taken from the first zone of the instrument (limited to ±999 cents). Since a channel of a bank plays only one program, an instrument without a MIDI channel (Omni) or on a channel which is already used is moved to the next free channel; if all 16 channels are used, the remaining instruments are dropped. The transposition and the key range of an instrument are not written. The samples of a bank are always embedded. The DWP structure carries name, key/velocity ranges, root, tuning (the semitones are applied to the root key, the cents are written as the fine tuning), gain, panning, loop, amplitude envelope, a low-pass/high-pass/band-pass/notch filter and the two zone LFOs (LFO 1 modulates the pitch, LFO 2 the volume) per zone. Only the first round-robin cycle is kept since trigger groups cannot be written.
 
 To import a DWP file into FL Studio Mobile, copy it to the iOS device and open it with FL Studio Mobile. This will copy the file to the user instrument folder.
+
+### Destination Options
+
+* Monolithic file (store the samples inside of the DWP file): Enabled by default; not used for banks (Performance), which always embed their samples. If disabled, the samples are written as WAV files into a folder named like the program next to the DWP file. On the command line: `-p DirectWaveMonolithic=0`.
+
+## GigaStudio/GigaSampler
+
+GigaSampler and its successor GigaStudio (by Nemesys, later Tascam) were software samplers for Windows which streamed their samples directly from disk. The GIG format (*.gig) is an extension of the DLS format. A GIG file can contain several instruments, each of them is converted into a separate multi-sample. Larger libraries store their samples in additional extension files (*.gx01, *.gx02, ...) which must be located next to the GIG file. GigaPulse convolution files (*.gx99) are ignored. Compressed samples (lossless, used by some commercial libraries) are decompressed.
+
+A region of an instrument can be split into up to 8 dimensions (e.g. velocity, layers, round robin or release trigger), each combination of the zones of all dimensions plays one sample. The dimensions are converted as follows:
+
+* Velocity: The velocity range of the zone.
+* Sample channel: Stereo samples are stored in one sample, therefore only the first channel is used.
+* Layer: Each layer is stored in a separate group ('Layer 1', 'Layer 2', ...).
+* Release trigger: The zones are triggered on note release and are stored in a separate group ('Layer 1 - Release').
+* Round robin, random: The zones are played round robin (there is no random play mode).
+* Keyswitch: The zones of each key-switch are stored in separate groups ('Layer 1 - Keyswitch 2') which are selected by the key-switch. The key-switch range of the instrument is divided equally into the zones of the dimension, the lowest key of each zone becomes the key-switch. The first key-switch is active by default. If the instrument has no valid key-switch range, the zones are stored in separate groups which play at the same time.
+* All other dimensions (controllers like the sustain pedal or the modulation wheel, smart MIDI) cannot be switched in the destination formats. Their zones are stored in separate groups (e.g. 'Layer 1 - Sustain Pedal 2'), which are played at the same time. Remove the groups which are not needed in the destination.
+
+The key and velocity ranges, root key, tuning, gain, panning, pitch tracking, sample start offset, loops, the pitch-bend range, the velocity sensitivity, the amplitude envelope, the pitch envelope, the pitch LFO (vibrato, also when controlled by the modulation wheel) and the filter (type, cutoff, resonance and key tracking) are read. Since the cutoff value (0-127) is not documented, it is mapped exponentially to the range of 20Hz to 20kHz.
+
+When writing, one GIG file is created for each multi-sample or one file with all multi-samples as instruments for a library. The zones are distributed to regions which do not overlap on the keyboard. Zones which share keys are distributed to the dimensions of a region: stereo samples use the sample channel dimension, zones which play at the same time become layers, zones with different velocity ranges are split by the velocity dimension, release trigger, round robin and key-switch zones use the respective dimensions. Zones without a key-switch play with all key-switches. The same parameters are written which are read (see above). The samples are written uncompressed. Written files are tested with libgig but not yet with GigaStudio itself.
+
+### Destination Options
+
+* Format version: The version of the format to write. The versions differ in the supported features:
+  * GigaSampler: 16-bit samples, up to 32 dimension regions per key range, no release trigger and no round robin.
+  * GigaStudio 2: Like GigaSampler but with release triggers.
+  * GigaStudio 3: 16 or 24-bit samples, up to 256 dimension regions per key range, release trigger and round robin.
+
+  If the zones on the same keys need more dimension regions than available, round robin zones are reduced first, then layers and finally the velocity zones are merged. Key-switches are never reduced, but at most 16 (GigaSampler), 8 (GigaStudio 2) or 64 (GigaStudio 3) key-switch zones are possible. Not written zones are reported. A GIG file can be up to 2GB (GigaSampler, GigaStudio 2) or 4GB (GigaStudio 3) large.
 
 ## Groove Synthesis 3rd Wave
 
@@ -636,7 +746,7 @@ The kit file format was reverse-engineered from the official S2400 Kit Builder w
 Searches for files ending with *.ISO, *.IMG or *.HDA. Currently, the following formats can be handled:
 
 * [Akai MPC2000/MPC2000XL](#akai-mpc2000mpc2000xlmpc3000)
-* [Akai S1000/3000](#akai-s1000s3000-series-disk-image)
+* [Akai S1000/3000](#akai-s1000s3000-series-disk-image) (see there for the option to combine layered programs)
 * [E-mu Emulator](#e-mu-emulator) (only *.IMG)
 * [E-mu Emulator II](#e-mu-emulator-ii) (only *.IMG)
 * [E-mu Emulator III](#e-mu-emulator-iiiiiixesi)
@@ -721,6 +831,35 @@ The format only stores absolute paths to the sample files. Therefore, the easies
 
 Logic can store all samples of an instrument in one consolidated audio file in which every zone plays its own section of the recording. Such an instrument is converted the way it is authored - the one sample file with the play range of each zone - so the result contains that single large sample and not one file per zone.
 
+Key-switches are read and written with the group setting 'Select Group by: Note'. A group can only be selected by one condition, therefore a group with a key-switch cannot be part of a round robin cycle as well: only the first group of each such cycle is written and a warning is logged.
+
+## Native Instruments Battery
+
+Battery is a drum sampler from Native Instruments. A Battery kit consists of cells, each cell plays its velocity layers on one key or a key range. The file format changed with every version of Battery, the following kit formats are supported as a source:
+
+| Battery Version | File Ending | Format |
+| :-------------- | :---------- | :----- |
+| 1               | kit         | XML document |
+| 2               | kt2         | Kontakt 2 instrument format (not tested, no example files available) |
+| 3               | kt3         | Kontakt 2 instrument format (Battery 3.0) or Kontakt 4.2 instrument format (later versions) |
+| 4               | nbkt        | NI container format of Kontakt 5+ incl. monoliths |
+
+Since Battery 2 to 4 are based on the Kontakt engine, these kits are read like the [Kontakt](#native-instruments-kontakt) instruments of the same format: each cell is a group of the instrument. Battery stores the settings of a cell as Kontakt modulators and insert effects, therefore the active volume and pitch envelopes, LFOs, the velocity to volume modulation and filters are read as well. The settings which Battery stores in its scripts (e.g. the velocity curve, articulations and humanize) are not read.
+
+Battery 1 kits are read with the key range, root key and key tracking, the volume and panning of the cells, the velocity layers with their volume, the tuning, sample start, loop, mute group (as the exclusive group) and the velocity to volume modulation. The samples are expected in the folder next to the kit which is named after it followed by ' samples' (e.g. 'Argon samples'), otherwise they are searched next to the kit and in the folders below. The envelopes, the pitch envelope, the wave shaper, the bit reduction and the other entries of the modulation matrix are not read. Since Battery plays all samples on a single key at their original pitch, the root key is only used if key tracking is enabled for a key range.
+
+Since Battery kits are drum kits, the category is set to 'Drum' unless a drum or percussion category is detected.
+
+If selected as a destination, a Battery 4 kit (*.nbkt) or a Battery 1 kit (*.kit) is written and the samples are placed in a sub-folder with the name of the kit followed by ' samples'. Battery 2 and 3 can open Battery 1 kits, Battery 4 cannot. All zones of a group which play the same key range are combined into one cell as its velocity layers, therefore a group of a drum kit becomes one cell while a group which spreads its zones across the keyboard is split into several cells. A cell is labelled with the name of its group, the cells of a split group with the name of their first zone without the part which the names of all of these cells have in common (e.g. '01W FreezeDrum_ms0_036_c1' becomes '036_c1'), since Battery displays only the beginning of a label. A Battery 4 kit has 128 cells, a Battery 1 kit 54, additional cells are dropped.
+
+A Battery 4 kit contains a Kontakt program in which each cell is a group, it is written like a [Kontakt](#native-instruments-kontakt) 6.8 instrument with the same parameters.
+
+In a Battery 1 kit, the tuning, panning, loop, sample start, mute group and velocity to volume modulation of a cell are taken from its first zone. A cell on a single key plays its samples without key tracking, a root key which differs from the key is added to the tuning.
+
+### Destination Options
+
+* Output Format: Choose between Battery 1 (*.kit, can also be opened by Battery 2 and 3) and Battery 4 (*.nbkt).
+
 ## Native Instruments Kontakt
 
 Kontakt is a sampler from Native Instruments which uses a plethora of file formats which all are sadly proprietary and therefore no documentation is publicly available. Nevertheless, several people analyzed the format and by now sufficient information is available to provide the support as the source.
@@ -733,7 +872,7 @@ However, the format changed many times across the different Kontakt versions. So
 | 1.5             |
 | 2 - 4.1.x       |
 | 4.2.2+          |
-| 5 - 7           |
+| 5 - 8           |
 
 A NKI file contains one instrument which is a multi-sample with many parameters. Currently, the usual multi-sample parameters are supported incl. loops. Furthermore, metadata information, the amplitude, pitch and filter cutoff envelope, filter parameters as well as pitchbend.
 (Most) NCW encoded sample files can be read as well.
@@ -741,15 +880,17 @@ A NKM file contains up to 64 instruments and is supported as well as a source.
 
 The velocity to volume modulator is read with its intensity and its response curve: Kontakt maps its normalized volume value to decibels with *60 · log10(x)*, so the amplitude follows the cube of the velocity. Destination formats which can express the curve reproduce this response, e.g. SFZ writes *amp_velcurve_N* points (see the SFZ section).
 
-Encrypted files are not supported.
+Encrypted files are not supported. If a multi contains at least one instrument of a protected library, Kontakt encrypts the whole multi - all of its instruments - when it is saved, therefore none of them can be read from the NKM file. Remove the instruments of protected libraries in Kontakt and save the multi again, or save the other instruments individually as NKI files, to convert them.
 
 If selected as a destination, a NKI file is written and all samples are placed in a sub-folder with the same name.
 
 If selected as a source and 'Performance' is selected as the destination type, only NKM files are used as sources.
 
+Key-switches are read and written in all formats: a group with the start option 'Start on Key' plays after one of the keys of its range was played until another key-switch is played. When reading, the lowest key of the range becomes the key-switch. The instrument option 'Key Switch Default Key' (not available in Kontakt 1) sets the key-switch which is active when the instrument is loaded. When writing, round-robin groups get the 'Start on Key' and the cycle start options combined with 'and'. In the Kontakt 2 and 5+ formats, a script is added to the first script slot which colors the keys of the key-switches on the keyboard, each one with a different color (the script command requires a Kontakt version which supports `set_key_color`). Kontakt 1 does not support scripts.
+
 ### Destination Options
 
-* Output Format: Currently, only the Kontakt 1 format is supported which sadly does not contain any metadata information.
+* Output Format: Choose between Kontakt 1 (does not contain any metadata information), 2 or 6.8.
 
 ## Native Instruments Maschine
 
@@ -776,6 +917,7 @@ Note that Maschine contains an auto-sampler with which you can sample plugins or
 ### Destination Options
 
 * Output Format: Select the Maschine output format. Selecting **Maschine 1** will create a MSND file, otherwise a MXSND file is created.
+* [Sample File Format](#sample-file-format): WAV or AIFF.
 
 ## Polyend Tracker
 
@@ -873,7 +1015,19 @@ There was a specific CD-ROM drive for the S-550 (CD-5). This format can be read 
 
 The Roland S-770 series comprises a family of digital PCM samplers introduced between 1989 and 1995, including the S-750, S-770, S-760, DJ-70, DJ-70 MkII, and SP-700. These instruments share a common sampling architecture based on high-resolution PCM playback, digital resonant Time Variant Filters (TVFs), and sophisticated modulation and envelope generators. The flagship S-770 expanded the platform with advanced multisampling capabilities, internal digital signal processing, and video-based graphical editing, while the later S-760 provided similar functionality in a more compact and cost-effective form. The DJ-70 and SP-700 adapted the technology for performance-oriented and phrase-sampling applications.
 
-Only reading is supported. But it supports both HD/CD-Rom and diskette image files. Also files that span multiple diskettes are supported (all disk files need to be in the same folder).
+Reading supports both HD/CD-Rom and diskette image files. Also files that span multiple diskettes are supported (all disk files need to be in the same folder).
+
+Writing creates a CD-ROM image (*.iso*) in the layout of a disk formatted by an S-760. Copy the image to the SD card of a SCSI emulator (e.g. a ZuluSCSI in CD-ROM mode) or burn it on a CD-ROM and load the performances on the sampler from the CD-ROM drive. The image contains no operating system, the S-760 and SP-700 start from their internal ROM. The disk is named after the library or multi-sample, e.g. *ID0:Strings*. An image holds up to 512 performances, 1024 patches, 4096 partials and 8192 samples with about 600MB of audio data. A library is written into one image. The layout was taken from S-760 CD-ROM images which are known to work on the hardware, the written images are not yet tested on the hardware. The following mapping is applied:
+
+* Each multi-sample becomes a patch. Since the sampler lists the performances of a disk for loading, a performance is added for each patch which plays it on MIDI channel 1. A performance source is written as a performance with up to 32 parts (patch, MIDI channel, level, panning and key range of each instrument).
+* The keyboard of a patch (A0-C8, zones outside of this range are skipped) is split into partials: each key range with a different set of zones becomes a partial. The 4 sample slots of a partial hold the velocity layers incl. their velocity fades. A stereo zone uses 2 slots, its left and right channel are stored as 2 mono samples which are panned hard left and right. If more than 4 slots are required, the stereo samples of the key range are mixed down to mono, if there are more than 4 velocity layers, the lowest layers are removed.
+* Samples are stored with 48, 44.1, 24 or 22.05kHz. Samples with a higher sample rate are down-sampled to 48kHz. If any other sample rate is used in a multi-sample, all of its samples are converted to 48kHz.
+* All names consist of a group of 3 characters, a colon and up to 12 characters, e.g. *STR:Violins*, since the sampler always displays the 4th character as the separator. The group of a patch is its category (e.g. *STR*, *PNO*) or *---* if the category is unknown, partials and samples use the group of their patch and performances which are converted from a performance use *MLT*.
+* The amplitude envelope, the filter (low-, band- and high-pass) incl. its envelope, the pitch envelope (shares the envelope of the filter), the LFO (from the first active pitch, cutoff or amplitude LFO) and the modulation wheel depths, the tuning, level, panning, key tracking and the pitch bend range are converted.
+
+### Destination Options
+
+* Shorten the name for the device display: Keeps only the last separated part of the name (after " - ", " / ", " : " or " | "). The name fields of this format hold only 16 characters. CLI: `S7xxShortenName=1`.
 
 The LFO of a partial is converted to the pitch, cutoff and amplitude LFOs, the LFO depths of the modulation wheel are added as modulation wheel depths. The LFO rates and the pitch depth were measured on an XV-5080 (a depth of 63 modulates the pitch by ±1.5 octaves), the scaling of the TVF and TVA depths is estimated. The delay key follow, the detune and the modulation of the LFO rate are not converted, the bend wave forms (B.UP, B.DW) are converted to saw-tooth waves.
 
@@ -920,7 +1074,7 @@ AIFF files are read with integer sound data, AIFC files with integer sound data 
 
 CAF (Apple Core Audio Format) files are read when they contain linear PCM (integer or float in either byte order), IMA4 (Apple's IMA 4:1 ADPCM), µLaw, aLaw, Apple Lossless (ALAC) or MPEG-4 AAC (the low complexity profile, i.e. plain AAC without the high efficiency extensions) audio data. This includes the sample files which the instruments of Logic Pro reference. Files with other codecs are reported with the name of their codec. Root note, key/velocity ranges, gain and tuning are read from the Instrument chunk, loops from the referenced regions or the sustain loop markers and metadata texts from the Information chunk. The ALAC and AAC codecs are ports of their reference implementations (Apple and FFmpeg) and work on all platforms.
 
-As the destination, the audio file format of the written sample files can be selected: WAV, AIFF, CAF (with linear PCM), CAF-ALAC (CAF compressed with Apple Lossless), CAF-AAC (CAF compressed with MPEG-4 AAC, which is lossy - prefer CAF or CAF-ALAC when fidelity matters) or FLAC. This turns the format into a general audio file converter, e.g. from WAV to AIFF or from AIFF to FLAC. All conversions except CAF-AAC are lossless with one exception: FLAC supports at maximum 24-bit, therefore 32-bit samples are reduced. The AAC encoder chooses its scalefactors for a fixed quantization precision instead of using a psychoacoustic model, which results in a simple, high bit rate encoding. Float samples are converted to 16-bit integer for AIFF, CAF-ALAC and FLAC (WAV and CAF keep them as float). The WAV chunk options are applied to the other formats accordingly: the instrument and sample (loop) information is written to the Instrument and Marker chunks of AIFF files and to the Instrument and Region chunks of CAF files, the metadata texts to the Author/Annotation chunks of AIFF files and to the Information chunk of CAF files. FLAC files carry no instrument information.
+As the destination, the audio file format of the written sample files can be selected: WAV, AIFF, CAF (with linear PCM), CAF-ALAC (CAF compressed with Apple Lossless), CAF-AAC (CAF compressed with MPEG-4 AAC, which is lossy - prefer CAF or CAF-ALAC when fidelity matters) or FLAC. This turns the format into a general audio file converter, e.g. from WAV to AIFF or from AIFF to FLAC. All conversions except CAF-AAC are lossless with one exception: FLAC supports at maximum 24-bit, therefore 32-bit samples are reduced. The AAC encoder chooses its scalefactors for a fixed quantization precision instead of using a psychoacoustic model, which results in a simple, high bit rate encoding. AIFF and FLAC files are written with at most 24 bit, 32-bit integer and floating point samples are converted to 24 bit; CAF-ALAC converts floating point samples to 32-bit integer (WAV and CAF keep them as float). The WAV chunk options are applied to the other formats accordingly: the instrument and sample (loop) information is written to the Instrument and Marker chunks of AIFF files and to the Instrument and Region chunks of CAF files, the metadata texts to the Author/Annotation chunks of AIFF files and to the Information chunk of CAF files. FLAC files carry no instrument information.
 
 ### Source Options - Groups
 
@@ -972,6 +1126,8 @@ Exclusive groups are read and written with the `group` and `off_by` opcodes: the
 
 A pitch LFO (vibrato) is read and written via the `pitchlfo_freq` (Hertz), `pitchlfo_depth` (cent), `pitchlfo_delay` and `pitchlfo_fade` (seconds) opcodes. A volume LFO (tremolo) is read and written via the `amplfo_freq` (Hertz), `amplfo_depth` (decibels), `amplfo_delay` and `amplfo_fade` (seconds) opcodes.
 
+Key-switches are read and written via the `sw_last` opcode, the default key-switch via `sw_default` and its name via `sw_label` (ARIA). When writing, the range of all key-switches is set with `sw_lokey` and `sw_hikey` and each group gets the `sw_last` of its key-switch. When reading, regions of one group with different key-switches are split into separate groups. Of a key-switch range (`sw_lolast` to `sw_hilast`) only the lowest key-switch is used; `sw_up`, `sw_down` and `sw_previous` are not supported.
+
 The intensity of the velocity to volume modulation is read and written via the `amp_veltrack` opcode. If the source also describes the response curve of the modulation (e.g. the velocity modulation of Kontakt scales the amplitude with the cube of the velocity), the curve is written as `amp_velcurve_N` points between which the players interpolate linearly. When reading, `amp_velcurve_N` points are fitted to the closest power law and stored as the curve of the modulation, so the response survives a round trip.
 
 ### Source Options
@@ -980,7 +1136,17 @@ The intensity of the velocity to volume modulation is read and written via the `
 
 ### Destination Options
 
-* Convert to FLAC format: If enabled, the sample files are converted to FLAC.
+* [Sample File Format](#sample-file-format): WAV, AIFF or FLAC. AIFF is part of the SFZ 2 specification; FLAC is not required by the specification, make sure that your player supports it. The parameter *SFZConvertToFlac* of older versions is still supported on the command line.
+
+## SoundFont 1
+
+SoundFont 1 (*.sbk*) is the original SoundFont format of the Creative Sound Blaster AWE32 (1994). Its structure is nearly identical to the one of [SoundFont 2](#soundfont-2), therefore it is read with the same code and has the same source options, but most of its parameters are stored in the register units of the EMU8000 chip of the sound card, which are converted. All samples are mono with 16 bit at 44.1kHz. The root key and tuning of a sample are calculated from its pitch which is stored in the instrument zone.
+
+A SoundFont 1 can use the samples in the ROM of the sound card (e.g. the 1MB General MIDI set of the AWE32), which are not contained in the file. The zones which use these samples are skipped and their number is logged; presets which only use samples from the ROM are skipped completely.
+
+### Source Options
+
+The same as for [SoundFont 2](#soundfont-2).
 
 ## SoundFont 2
 
@@ -1093,6 +1259,7 @@ The Deluge has no loop cross-fade parameter of its own, so - exactly like the Re
   * Samples which are triggered when a note is released are left out. A source without layers which sound together is written with one oscillator as with *Single*, apart from its stereo recordings, whose two channels are combined. The option does not apply to a *Drum Kit*, whose drums always play a single sample.
 * Consolidate kit (one drum per type): For a *Drum Kit*, reduce the kit to a single drum per recognized type (kick, snare, hi-hat, tom, ...) and order the drums by drum role - kick on the lowest row - following the factory TR-808 layout, so a beat can be programmed without switching rows. Several drums of the same type are reduced to the first; unrecognized drums are all kept and appended at the end. Each consolidated drum is labelled by its role (Kick, Snare, Hat Closed, ...) for a clean read-out on the device, while the sample files keep their original names. CLI: `DelugeConsolidateKit=1`.
 * Shorten kit name: For a *Drum Kit*, give the kit a short name for the device display - the last separated segment of the name (separators " - ", " / ", " : ", " | "), prefixed with the zero-padded "Kit" number if present (e.g. "80s hits SSS043 - Kit 07 - Full Kit 2" becomes "007 Full Kit 2"), so it does not scroll as much on the OLED. A redundant trailing "Kit NN" segment is dropped in favour of the preceding one, and a trailing date or version suffix ("-20220718", "v2") is removed while model numbers ("TR-808", "R-50") are kept. CLI: `DelugeShortenKitName=1`.
+* [Sample File Format](#sample-file-format): WAV or AIFF (supported since firmware 2.1).
 * Options to write/update [WAV Chunk Information](#wav-chunk-information).
 
 ### Limitations
@@ -1116,6 +1283,10 @@ file and stores all samples in a sub-folder by the same name. The samples of the
 The decay is the exception to the time law of the envelopes above: it approaches the sustain level exponentially and much slower than the other stages - with the value 0.4 it falls by 6 dB after 0.35 seconds and by every further 6 dB after the same time again. It is converted to the linear decay which reaches -20 dB at the same moment, 37.1 x^3.75 seconds (0.4 is 1.2 seconds, 0.6 is 5.5 seconds), and written back with the inverse law.
 
 The three LFOs are converted from and to the entries of the modulation matrix which route them to the master tune (vibrato), the master volume (tremolo) and the filter cutoff, incl. an entry which modulates the amount of such an entry with the modulation wheel ('Matrix n'). The rate (200 x^3 Hz), the wave form and the trigger are converted, tempo synchronized rates are read like free running ones. The plug-in displays the amount of an entry as the cube of the stored value: the master tune covers -12 to +12 semitones, the cutoff the whole range of the filter and the volume amount is added to the main volume. When writing, LFO 1 modulates the pitch, LFO 2 the volume and LFO 3 the cutoff.
+
+### Destination Options
+
+* [Sample File Format](#sample-file-format): WAV, AIFF or FLAC.
 
 ## Teenage Engineering OP-1 Field
 

@@ -32,6 +32,10 @@ public class TX16WxTag
     public static final String SLOT_TRANSPOSE         = "tx:transpose";
     /** The de-tuning of a slot in a performance. */
     public static final String SLOT_DETUNE            = "tx:detune";
+    /** The mute state of a slot: 'true' or 'by-solo' if another slot is soloed. */
+    public static final String SLOT_MUTE              = "tx:mute";
+    /** The solo state of a slot: 'true' if soloed. */
+    public static final String SLOT_SOLO              = "tx:solo";
 
     /** A bank which references several programs. */
     public static final String BANK                   = "tx:bank";
@@ -52,6 +56,23 @@ public class TX16WxTag
     public static final String GROUP_PLAYMODE         = "tx:playmode";
     /** The group delay attribute. */
     public static final String GROUP_DELAY            = "tx:delay";
+
+    /** The group switcher tag (TX16Wx Professional). */
+    public static final String SWITCHER               = "tx:switcher";
+    /** The switcher enabled attribute. */
+    public static final String SWITCHER_ENABLED       = "tx:enabled";
+    /** The switcher attribute for the lowest key of the key-switch range. */
+    public static final String SWITCHER_KEY_LO        = "tx:key-lo";
+    /** The switcher attribute for the highest key of the key-switch range. */
+    public static final String SWITCHER_KEY_HI        = "tx:key-hi";
+    /** The switcher attribute for the key which needs to be the last one pressed. */
+    public static final String SWITCHER_KEY_LAST      = "tx:key-last";
+    /** The switcher attribute for the lowest key of the range of the last pressed key. */
+    public static final String SWITCHER_KEY_LO_LAST   = "tx:key-lo-last";
+    /** The switcher attribute for the highest key of the range of the last pressed key. */
+    public static final String SWITCHER_KEY_HI_LAST   = "tx:key-hi-last";
+    /** The switcher attribute for the key which is active before any key-switch was pressed. */
+    public static final String SWITCHER_KEY_DEFAULT   = "tx:key-default";
 
     /** The group sound shape tag and attribute. */
     public static final String SOUND_SHAPE            = "tx:soundshape";

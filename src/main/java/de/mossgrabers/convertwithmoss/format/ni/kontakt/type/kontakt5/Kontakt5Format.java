@@ -207,13 +207,16 @@ public class Kontakt5Format extends AbstractKontaktFormat
             programContainerChunk.write (slotsOut);
             slotMask.set (i);
 
-            // The MIDI channel is stored as 0 = Omni, 1 = A1 ... 64 = D16
+            // The MIDI channel is stored as 0 = Omni, 1 = A1 ... 64 = D16, followed by the mute and
+            // solo state
             final int offset = i * MULTI_CONFIG_SIZE;
-            if (offset + 1 < multiConfiguration.length)
+            if (offset + 3 < multiConfiguration.length)
             {
                 final int kontaktMidiChannel = toKontaktMidiChannel (instrumentSource.getMidiChannel ());
                 multiConfiguration[offset] = (byte) (kontaktMidiChannel & 0xFF);
                 multiConfiguration[offset + 1] = (byte) (kontaktMidiChannel >> 8 & 0xFF);
+                multiConfiguration[offset + 2] = (byte) (instrumentSource.isMute () ? 1 : 0);
+                multiConfiguration[offset + 3] = (byte) (instrumentSource.isSolo () ? 1 : 0);
             }
         }
 
@@ -355,7 +358,7 @@ public class Kontakt5Format extends AbstractKontaktFormat
         this.sourceFolder = sourceFolder;
 
         final NIContainerItem niContainerItem = new NIContainerItem (inputStream);
-        final Optional<KontaktPresetAccessor> presetAccessor = this.readKontaktPreset (niContainerItem, monolithSamples);
+        final Optional<KontaktPresetAccessor> presetAccessor = this.readKontaktPreset (niContainerItem, monolithSamples, sourceFile);
         if (presetAccessor.isEmpty ())
             return Optional.empty ();
 
@@ -390,7 +393,7 @@ public class Kontakt5Format extends AbstractKontaktFormat
     {
         this.sourceFolder = sourceFolder;
         final NIContainerItem niContainerItem = new NIContainerItem (inputStream);
-        final Optional<KontaktPresetAccessor> presetAccessor = this.readKontaktPreset (niContainerItem, monolithSamples);
+        final Optional<KontaktPresetAccessor> presetAccessor = this.readKontaktPreset (niContainerItem, monolithSamples, sourceFile);
         final List<IMultisampleSource> multisampleSources = new ArrayList<> ();
         if (presetAccessor.isPresent ())
         {
@@ -407,18 +410,20 @@ public class Kontakt5Format extends AbstractKontaktFormat
      *
      * @param niContainerItem The NI container item to read from
      * @param monolithSamples If the NKI is inside a monolith, these are the sample files
+     * @param sourceFile The source file which contains the container
      * @return Access to the read Kontakt program-/multi-data
      * @throws IOException Could not read the container
      */
-    private Optional<KontaktPresetAccessor> readKontaktPreset (final NIContainerItem niContainerItem, final Map<Long, ISampleZone> monolithSamples) throws IOException
+    private Optional<KontaktPresetAccessor> readKontaktPreset (final NIContainerItem niContainerItem, final Map<Long, ISampleZone> monolithSamples, final File sourceFile) throws IOException
     {
         final boolean isMonolith = monolithSamples != null;
 
         final Optional<NIContainerDataChunk> appChunk = niContainerItem.find (NIContainerChunkType.AUTHORING_APPLICATION);
         if (appChunk.isPresent () && appChunk.get ().getData () instanceof final AuthoringApplicationChunkData appChunkData)
         {
+            // Battery 4 kits contain Kontakt programs as well
             final AuthoringApplication application = appChunkData.getApplication ();
-            if (application != AuthoringApplication.KONTAKT)
+            if (application != AuthoringApplication.KONTAKT && application != AuthoringApplication.BATTERY)
                 throw new IOException (Functions.getMessage ("IDS_NKI5_NOT_A_KONTAKT_FILE", application == null ? "Unknown" : application.getName ()));
 
             this.notifier.log ("IDS_NKI_FOUND_KONTAKT_TYPE", "Container", appChunkData.getApplicationVersion (), isMonolith ? " - monolith" : "", "Little-Endian");
@@ -433,9 +438,24 @@ public class Kontakt5Format extends AbstractKontaktFormat
         }
 
         // Check for encrypted sections
+        final List<String> productIDs = new ArrayList<> ();
         for (final NIContainerDataChunk autorizationChunk: niContainerItem.findAll (NIContainerChunkType.AUTHORIZATION))
-            if (autorizationChunk.getData () instanceof final AuthorizationChunkData authorization && !authorization.getSerialNumberPIDs ().isEmpty ())
-                this.notifier.logError ("IDS_NI_CONTAINER_CONTAINS_ENCRYPTED_SUB_TREE");
+            if (autorizationChunk.getData () instanceof final AuthorizationChunkData authorization)
+                for (final String pid: authorization.getSerialNumberPIDs ())
+                    if (!productIDs.contains (pid))
+                        productIDs.add (pid);
+        if (!productIDs.isEmpty ())
+        {
+            // Kontakt encrypts the preset data of a multi as one block - all of its instruments -
+            // as
+            // soon as one instrument is from a protected library. There is no unencrypted copy of
+            // the other instruments in the file. A NKM is also read as a NKI if the destination is
+            // not a performance, therefore check the file ending. The message is thrown, since it
+            // explains completely why nothing was found.
+            if (sourceFile.getName ().toLowerCase ().endsWith (".nkm"))
+                throw new IOException (Functions.getMessage ("IDS_NI_CONTAINER_ENCRYPTED_MULTI", FileUtils.getNameWithoutType (sourceFile), String.join (", ", productIDs)));
+            this.notifier.logError ("IDS_NI_CONTAINER_CONTAINS_ENCRYPTED_SUB_TREE");
+        }
 
         return Optional.empty ();
     }
@@ -445,8 +465,27 @@ public class Kontakt5Format extends AbstractKontaktFormat
     @Override
     public void writeNKI (final OutputStream out, final String safeSampleFolderName, final IMultisampleSource multisampleSource, final int sizeOfSamples) throws IOException
     {
+        this.writeInstrument (out, safeSampleFolderName, multisampleSource, sizeOfSamples, NKI_TEMPLATE, ".nki", SOUNDINFO_TAG_KONTAKT);
+    }
+
+
+    /**
+     * Write an instrument based on a template file. Besides Kontakt instruments, this writes
+     * Battery 4 kits, which contain a Kontakt program as well.
+     *
+     * @param out Where to write the instrument to
+     * @param safeSampleFolderName The name of the folder which contains the samples
+     * @param multisampleSource The multi-sample to write
+     * @param sizeOfSamples The sum of the size of all used samples (only the sample data)
+     * @param templateData The content of the template file (NI container)
+     * @param fileEnding The ending of the instrument file, e.g. '.nki'
+     * @param soundinfoTag The tag to add to the SoundInfo, e.g. 'Kontakt'
+     * @throws IOException Could not write the instrument
+     */
+    public void writeInstrument (final OutputStream out, final String safeSampleFolderName, final IMultisampleSource multisampleSource, final int sizeOfSamples, final byte [] templateData, final String fileEnding, final String soundinfoTag) throws IOException
+    {
         final NIContainerItem niContainerItem = new NIContainerItem ();
-        niContainerItem.read (new ByteArrayInputStream (NKI_TEMPLATE));
+        niContainerItem.read (new ByteArrayInputStream (templateData));
 
         final Optional<NIContainerDataChunk> presetChunk = niContainerItem.find (NIContainerChunkType.PRESET_CHUNK_ITEM);
         if (presetChunk.isEmpty () || !(presetChunk.get ().getData () instanceof final PresetChunkData presetChunkData))
@@ -460,7 +499,7 @@ public class Kontakt5Format extends AbstractKontaktFormat
         programAccessor.setPrograms (Collections.singletonList (program));
 
         // Replace the sample files in the file list
-        final String instrumentFileName = SafeFileNames.create (multisampleSource.getName ()) + ".nki";
+        final String instrumentFileName = SafeFileNames.create (multisampleSource.getName ()) + fileEnding;
         for (final KontaktPresetChunk chunk: programAccessor.getChunks ())
             if (chunk.getId () == KontaktPresetChunkID.FILENAME_LIST_EX)
                 chunk.setPublicData (FileList.createFileListEx (safeSampleFolderName, sampleFileNames, instrumentFileName));
@@ -468,7 +507,7 @@ public class Kontakt5Format extends AbstractKontaktFormat
         final byte [] presetData = programAccessor.writeKontaktPresetChunks ();
         presetChunkData.setPresetData (presetData);
 
-        updateSoundinfo (niContainerItem, multisampleSource);
+        updateSoundinfo (niContainerItem, multisampleSource, soundinfoTag);
         updateSoundHeader (niContainerItem, program, sizeOfSamples, presetData);
 
         niContainerItem.write (out);
@@ -504,8 +543,9 @@ public class Kontakt5Format extends AbstractKontaktFormat
      *
      * @param niContainerItem The top item to start searching for the SoundInfo chunk
      * @param multisampleSource The multi-sample from which to take the metadata
+     * @param soundinfoTag The tag to add, e.g. 'Kontakt'
      */
-    private static void updateSoundinfo (final NIContainerItem niContainerItem, final IMultisampleSource multisampleSource)
+    private static void updateSoundinfo (final NIContainerItem niContainerItem, final IMultisampleSource multisampleSource, final String soundinfoTag)
     {
         final Optional<NIContainerDataChunk> soundInfoChunk = niContainerItem.find (NIContainerChunkType.SOUNDINFO_ITEM);
         if (soundInfoChunk.isEmpty () || !(soundInfoChunk.get ().getData () instanceof final SoundinfoChunkData soundinfo))
@@ -516,7 +556,7 @@ public class Kontakt5Format extends AbstractKontaktFormat
         soundinfo.setAuthor (getValueOrDash (metadata.getCreator ()));
         soundinfo.setVendor (SOUNDINFO_EMPTY);
         soundinfo.setDescription (getValueOrDash (metadata.getDescription ()));
-        soundinfo.setTags (Collections.singletonList (SOUNDINFO_TAG_KONTAKT));
+        soundinfo.setTags (Collections.singletonList (soundinfoTag));
         soundinfo.setAttributes (Collections.emptyList ());
     }
 

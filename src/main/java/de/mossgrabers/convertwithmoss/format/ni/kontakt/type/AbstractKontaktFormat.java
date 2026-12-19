@@ -127,6 +127,7 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
         setMetadata (multiSample, program, parts);
         if (program.getMaxVoices () > 0)
             multiSample.setPolyphony (program.getMaxVoices ());
+        multiSample.setDefaultKeySwitch (program.getDefaultKeySwitch ());
 
         final List<File> files = this.lookupFiles (filePaths, multiSample.getSourceFile ().getParent (), isMonolith);
         final Map<Integer, Pair<IGroup, Group>> indexedGroups = createGroups (program);
@@ -420,8 +421,8 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
      * Create a performance from the programs of a multi (NKM). The programs must have been
      * converted with isMultiPart set to true, since the volume and panning of the programs are
      * applied to the instruments. The master volume of the multi is added to the gain of all
-     * instruments and the master tuning to the tuning of all sample zones. Muted instruments are
-     * not added; if any instrument is soloed, only the soloed instruments are added.
+     * instruments and the master tuning to the tuning of all sample zones. The mute and solo states
+     * of the slots are stored in the instruments.
      *
      * @param sourceFile The source file of the multi
      * @param presetAccessor Contains the read multi-configuration and bank
@@ -445,7 +446,6 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
         }
 
         final List<MultiInstrument> multiInstruments = multiConfiguration.getMultiInstruments ();
-        final boolean hasSoloedInstrument = multiInstruments.stream ().anyMatch (MultiInstrument::isSoloed);
 
         final IPerformanceSource performanceSource = new DefaultPerformanceSource ();
         performanceSource.setName (FileUtils.getNameWithoutType (sourceFile));
@@ -457,12 +457,6 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
             // The slot indices are not continuous
             final int slotIndex = program.getSlotIndex ();
             final MultiInstrument multiInstrument = slotIndex >= 0 && slotIndex < multiInstruments.size () ? multiInstruments.get (slotIndex) : null;
-            if (multiInstrument != null && (hasSoloedInstrument ? !multiInstrument.isSoloed () : multiInstrument.isMuted ()))
-            {
-                this.notifier.log ("IDS_NKM_INSTRUMENT_MUTED", program.getName ());
-                continue;
-            }
-
             // The MIDI channel is stored as 0 = Omni, 1 = A1 ... 64 = D16
             final int kontaktMidiChannel = multiInstrument == null ? 0 : multiInstrument.getMidiChannel ();
             final int midiChannel = kontaktMidiChannel <= 0 ? IInstrumentSource.MIDI_CHANNEL_OMNI : kontaktMidiChannel - 1;
@@ -472,6 +466,11 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
             instrumentSource.setTranspose (program.getMidiTranspose ());
             instrumentSource.setGain (valueToDb (program.getInstrumentVolume ()) + masterGain);
             instrumentSource.setPanning (Math.clamp (program.getInstrumentPan (), -1.0, 1.0));
+            if (multiInstrument != null)
+            {
+                instrumentSource.setMute (multiInstrument.isMuted ());
+                instrumentSource.setSolo (multiInstrument.isSoloed ());
+            }
 
             if (masterTuning != 0)
                 for (final IGroup group: multisampleSource.getGroups ())
@@ -548,6 +547,8 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
             group.setName (kontaktGroup.getName ());
             if (kontaktGroup.isReleaseTrigger ())
                 group.setTrigger (TriggerType.RELEASE);
+            // 'Start on key' is a latched key-switch
+            group.setKeySwitch (kontaktGroup.getKeySwitch ());
 
             // Additionally record the group values on the group. Note that they are (and must stay)
             // multiplied into each of the sample zones as well, see fillInto. A creator must
@@ -578,8 +579,12 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
         for (final String filename: filePaths)
         {
             File sampleFile = new File (filename);
-            if ((sampleFile.isAbsolute () || filename.startsWith ("/Volumes")) && !sampleFile.exists ())
-                sampleFile = new File (sourceFilePath, sampleFile.getName ());
+            // An absolute path which exists must not be resolved relative to the source folder
+            if (sampleFile.isAbsolute () || filename.startsWith ("/Volumes"))
+            {
+                if (!sampleFile.exists ())
+                    sampleFile = new File (sourceFilePath, sampleFile.getName ());
+            }
             else
             {
                 sampleFile = new File (sourceFilePath, filename);
@@ -593,9 +598,13 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
             files.add (sampleFile);
         }
 
-        // Only search for missing files, if all of them are missing!
-        if (isMonolith || missingFiles != files.size ())
+        if (isMonolith || missingFiles == 0)
             return files;
+
+        // Some samples are missing, e.g. a Battery kit which references the samples of another kit
+        // with a relative path (e.g. '../07 Artist Kits/Dracula Eastwood Kit Samples/SNARE 1.wav')
+        if (missingFiles != files.size ())
+            return this.lookupMissingFiles (files, sourceFilePath);
 
         final List<File> lookedupFiles = new ArrayList<> ();
         File previousFolder = null;
@@ -611,7 +620,48 @@ public abstract class AbstractKontaktFormat implements IKontaktFormat
                 previousFolder = file.getParentFile ();
             }
             else
+            {
                 lookedupFiles.add (sampleFile);
+                this.notifier.logError ("IDS_NKI_SAMPLE_FILE_DOES_NOT_EXIST", sampleFile.getAbsolutePath ());
+            }
+        }
+        return lookedupFiles;
+    }
+
+
+    /**
+     * Look up the sample files which do not exist at their stored location by their name in the
+     * folder of the instrument and the folders below it (starting 2 folders up). Files which are
+     * not found are reported.
+     *
+     * @param files The sample files at their stored location
+     * @param sourceFilePath The folder which contains the instrument
+     * @return The sample files, the found ones replace the missing ones
+     */
+    private List<File> lookupMissingFiles (final List<File> files, final String sourceFilePath)
+    {
+        final File sourceFolder = new File (sourceFilePath);
+        final List<File> lookedupFiles = new ArrayList<> (files.size ());
+        File previousFolder = null;
+        for (final File sampleFile: files)
+        {
+            if (sampleFile.exists ())
+            {
+                lookedupFiles.add (sampleFile);
+                continue;
+            }
+
+            final File file = AbstractDetector.findSampleFile (this.notifier, sourceFolder, previousFolder, sampleFile.getName (), 2);
+            if (file != null && file.exists ())
+            {
+                lookedupFiles.add (file);
+                previousFolder = file.getParentFile ();
+            }
+            else
+            {
+                lookedupFiles.add (sampleFile);
+                this.notifier.logError ("IDS_NKI_SAMPLE_FILE_DOES_NOT_EXIST", sampleFile.getAbsolutePath ());
+            }
         }
         return lookedupFiles;
     }

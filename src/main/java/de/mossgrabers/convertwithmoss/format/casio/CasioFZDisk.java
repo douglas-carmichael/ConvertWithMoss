@@ -26,10 +26,10 @@ import de.mossgrabers.tools.ui.Functions;
  * tracks, 8 sectors per track and 1,024 bytes per sector. Sector 0 contains the disk name and the
  * cluster allocation table, sector 1 the directory with up to 64 entries. A file consists of a file
  * head sector, which contains up to 64 start/end sector ranges and the object counts, and the
- * content sectors. Additionally, bare dump files (fzf = full dump, fzv = voice, fzb = bank) are
- * supported, which contain the file head followed by the content blocks in sequential order. Full
- * dumps without a file head, as written by the 'fzdump' MIDI utility (e.g. the factory library),
- * are recognized and read as well.
+ * content sectors. The first range starts with the file head itself. Additionally, bare dump files
+ * (fzf = full dump, fzv = voice, fzb = bank) are supported, which contain the file head followed by
+ * the content blocks in sequential order. Full dumps without a file head, as written by the
+ * 'fzdump' MIDI utility (e.g. the factory library), are recognized and read as well.
  *
  * @author Jürgen Moßgraber
  */
@@ -59,7 +59,9 @@ public class CasioFZDisk
     private static final int        MAX_BLOCK_POINTERS = 64;
 
     private String                  diskName           = "";
+    private boolean                 isDiskImage        = false;
     private final List<CasioFZFile> files              = new ArrayList<> ();
+    private final List<CasioFZFile> continuationFiles  = new ArrayList<> ();
 
 
     /**
@@ -67,14 +69,17 @@ public class CasioFZDisk
      *
      * @param name The name of the file
      * @param type The type of the file, one of the TYPE_* constants
+     * @param diskNumber The number of the disk of a file which spans several disks, 0 for the first
+     *            part (and for all files which fit onto one disk)
      * @param head The file head sector (1,024 bytes)
      * @param content The content sectors
      */
-    public record CasioFZFile (String name, int type, byte [] head, byte [] content)
+    public record CasioFZFile (String name, int type, int diskNumber, byte [] head, byte [] content)
     {
         /**
-         * Get one of the three object counters at the end of the file head. Depending on the file
-         * type these contain the number of voices, banks and wave blocks.
+         * Get one of the three object counters at the end of the file head. These contain the
+         * number of banks, voices and wave blocks (in this order, which is confirmed by the files
+         * which the sampler wrote to disk).
          *
          * @param index The index of the counter (0-2)
          * @return The value of the counter
@@ -82,6 +87,80 @@ public class CasioFZDisk
         public int getCounter (final int index)
         {
             return CasioFZVoice.readUnsigned16 (this.head, 1018 + index * 2);
+        }
+
+
+        /**
+         * Get the number of banks of the file.
+         *
+         * @return The number of banks, 0 if the file contains no samples
+         */
+        public int getNumberOfBanks ()
+        {
+            return switch (this.type)
+            {
+                case TYPE_FULL_DUMP -> this.getCounter (0);
+                case TYPE_BANK -> 1;
+                default -> 0;
+            };
+        }
+
+
+        /**
+         * Get the number of voices of the file.
+         *
+         * @return The number of voices, 0 if the file contains no samples
+         */
+        public int getNumberOfVoices ()
+        {
+            return switch (this.type)
+            {
+                case TYPE_FULL_DUMP, TYPE_BANK -> this.getCounter (1);
+                case TYPE_VOICE -> 1;
+                default -> 0;
+            };
+        }
+
+
+        /**
+         * Get the length of the content of the complete file (bank, voice and wave blocks)
+         * calculated from the counters of the file head.
+         *
+         * @return The length in bytes
+         */
+        public int getExpectedContentLength ()
+        {
+            final int voiceBlocks = (this.getNumberOfVoices () + 3) / 4;
+            return (this.getNumberOfBanks () + voiceBlocks + this.getCounter (2)) * SECTOR_SIZE;
+        }
+
+
+        /**
+         * Test if this file is the part of the given file which is stored on the given disk of a
+         * set. The part has the same name and type as well as a copy of the counters of the file
+         * head.
+         *
+         * @param firstPart The first part of the file
+         * @param diskIndex The number of the disk (1 = 2nd disk)
+         * @return True if it is the matching part
+         */
+        public boolean isContinuationOf (final CasioFZFile firstPart, final int diskIndex)
+        {
+            return this.diskNumber == diskIndex && this.type == firstPart.type && this.name.equals (firstPart.name) && Arrays.equals (this.head, 1018, SECTOR_SIZE, firstPart.head, 1018, SECTOR_SIZE);
+        }
+
+
+        /**
+         * Create a copy of this file with the content of the given continuation part appended.
+         *
+         * @param continuation The continuation part
+         * @return The new file
+         */
+        public CasioFZFile appendContinuation (final CasioFZFile continuation)
+        {
+            final byte [] newContent = Arrays.copyOf (this.content, this.content.length + continuation.content.length);
+            System.arraycopy (continuation.content, 0, newContent, this.content.length, continuation.content.length);
+            return new CasioFZFile (this.name, this.type, this.diskNumber, this.head, newContent);
         }
 
 
@@ -94,7 +173,7 @@ public class CasioFZDisk
             if (o == null || this.getClass () != o.getClass ())
                 return false;
             final CasioFZFile that = (CasioFZFile) o;
-            return this.type == that.type && Objects.equals (this.name, that.name) && Arrays.equals (this.head, that.head) && Arrays.equals (this.content, that.content);
+            return this.type == that.type && this.diskNumber == that.diskNumber && Objects.equals (this.name, that.name) && Arrays.equals (this.head, that.head) && Arrays.equals (this.content, that.content);
         }
 
 
@@ -102,7 +181,7 @@ public class CasioFZDisk
         @Override
         public int hashCode ()
         {
-            int result = Objects.hash (this.name, Integer.valueOf (this.type));
+            int result = Objects.hash (this.name, Integer.valueOf (this.type), Integer.valueOf (this.diskNumber));
             result = 31 * result + Arrays.hashCode (this.head);
             return 31 * result + Arrays.hashCode (this.content);
         }
@@ -112,7 +191,7 @@ public class CasioFZDisk
         @Override
         public String toString ()
         {
-            return "CasioFZFile{" + "name='" + this.name + '\'' + ", type=" + this.type + ", head=" + Arrays.toString (this.head) + ", content=" + Arrays.toString (this.content) + '}';
+            return "CasioFZFile{" + "name='" + this.name + '\'' + ", type=" + this.type + ", diskNumber=" + this.diskNumber + ", head=" + Arrays.toString (this.head) + ", content=" + Arrays.toString (this.content) + '}';
         }
     }
 
@@ -129,12 +208,14 @@ public class CasioFZDisk
 
         if (fileName.endsWith (".hfe"))
         {
+            this.isDiskImage = true;
             this.parseDiskImage (readHfeImage (sourceFile));
             return;
         }
 
         if (fileName.endsWith (".img") || fileName.endsWith (".ima"))
         {
+            this.isDiskImage = true;
             final byte [] content = Files.readAllBytes (sourceFile.toPath ());
             if (content.length != DISK_SIZE)
                 throw new IOException (Functions.getMessage ("IDS_FZ_UNEXPECTED_IMAGE_SIZE", Integer.toString (content.length), Integer.toString (DISK_SIZE)));
@@ -168,8 +249,8 @@ public class CasioFZDisk
                 final int contentSectors = CasioFZVoice.readUnsigned16 (dump, 1010);
                 final int numberOfWaveBlocks = CasioFZVoice.readUnsigned16 (dump, 1012);
                 head = new byte [SECTOR_SIZE];
-                CasioFZVoice.writeUnsigned16 (head, 1018, numberOfVoices);
-                CasioFZVoice.writeUnsigned16 (head, 1020, contentSectors - numberOfWaveBlocks - (numberOfVoices + 3) / 4);
+                CasioFZVoice.writeUnsigned16 (head, 1018, contentSectors - numberOfWaveBlocks - (numberOfVoices + 3) / 4);
+                CasioFZVoice.writeUnsigned16 (head, 1020, numberOfVoices);
                 CasioFZVoice.writeUnsigned16 (head, 1022, numberOfWaveBlocks);
                 fileContent = dump;
             }
@@ -182,7 +263,7 @@ public class CasioFZDisk
                 fileContent = new byte [dump.length - SECTOR_SIZE];
                 System.arraycopy (dump, SECTOR_SIZE, fileContent, 0, fileContent.length);
             }
-            this.files.add (new CasioFZFile (this.diskName, type, head, fileContent));
+            this.files.add (new CasioFZFile (this.diskName, type, 0, head, fileContent));
         }
     }
 
@@ -237,8 +318,8 @@ public class CasioFZDisk
         // plausible
         if (rangeStart != 0 || rangeEnd != 0)
             return false;
-        final int voices = CasioFZVoice.readUnsigned16 (dump, 1018);
-        final int banks = CasioFZVoice.readUnsigned16 (dump, 1020);
+        final int banks = CasioFZVoice.readUnsigned16 (dump, 1018);
+        final int voices = CasioFZVoice.readUnsigned16 (dump, 1020);
         return voices >= 1 && voices <= 64 && banks <= 8;
     }
 
@@ -255,6 +336,17 @@ public class CasioFZDisk
 
 
     /**
+     * Is the source a disk image (img, hfe) or a bare dump file?
+     *
+     * @return True if it is a disk image
+     */
+    public boolean isDiskImage ()
+    {
+        return this.isDiskImage;
+    }
+
+
+    /**
      * Get the files of the disk.
      *
      * @return The files
@@ -262,6 +354,18 @@ public class CasioFZDisk
     public List<CasioFZFile> getFiles ()
     {
         return this.files;
+    }
+
+
+    /**
+     * Get the files on the disk which are the continuation of a file which starts on a previous
+     * disk. These contain only wave data and cannot be read on their own.
+     *
+     * @return The continuation parts
+     */
+    public List<CasioFZFile> getContinuationFiles ()
+    {
+        return this.continuationFiles;
     }
 
 
@@ -284,11 +388,11 @@ public class CasioFZDisk
             final int ext = CasioFZVoice.readUnsigned16 (image, entryOffset + 12);
             final int startSector = CasioFZVoice.readUnsigned16 (image, entryOffset + 14);
 
-            // Files which are continued from the 1st disk on a 2nd disk cannot be stitched
-            // together, the counters and addresses of the head on the 1st disk cover both parts
+            // A file which does not fit onto one disk is continued on the next disk. The part on
+            // the next disk has the number of that disk in the upper byte and contains a copy of
+            // the file head followed by the remaining wave data only, the bank and voice
+            // parameters are stored on the 1st disk. Therefore, it cannot be read on its own
             final int diskNumber = ext >> 8;
-            if (diskNumber != 0)
-                continue;
 
             if (startSector < 2 || startSector >= NUM_SECTORS)
                 throw new IOException (Functions.getMessage ("IDS_FZ_MALFORMED_DIRECTORY"));
@@ -309,6 +413,10 @@ public class CasioFZDisk
                     throw new IOException (Functions.getMessage ("IDS_FZ_MALFORMED_DIRECTORY"));
                 for (int sector = rangeStart; sector <= rangeEnd; sector++)
                 {
+                    // The first range starts with the file head itself, which is not part of
+                    // the content
+                    if (sector == startSector)
+                        continue;
                     final byte [] sectorData = new byte [SECTOR_SIZE];
                     System.arraycopy (image, sector * SECTOR_SIZE, sectorData, 0, SECTOR_SIZE);
                     contentSectors.add (sectorData);
@@ -324,7 +432,11 @@ public class CasioFZDisk
                 offset += SECTOR_SIZE;
             }
 
-            this.files.add (new CasioFZFile (fileName, ext & 0xFF, head, content));
+            final CasioFZFile file = new CasioFZFile (fileName, ext & 0xFF, diskNumber, head, content);
+            if (diskNumber == 0)
+                this.files.add (file);
+            else
+                this.continuationFiles.add (file);
         }
     }
 
@@ -385,9 +497,9 @@ public class CasioFZDisk
         CasioFZVoice.writeUnsigned16 (image, SECTOR_SIZE + 12, TYPE_FULL_DUMP);
         CasioFZVoice.writeUnsigned16 (image, SECTOR_SIZE + 14, 2);
 
-        // The file head with a single continuous sector range
-        CasioFZVoice.writeUnsigned16 (head, 0, 3);
-        CasioFZVoice.writeUnsigned16 (head, 2, 3 + contentSectors - 1);
+        // The file head with a single continuous sector range which starts with the head itself
+        CasioFZVoice.writeUnsigned16 (head, 0, 2);
+        CasioFZVoice.writeUnsigned16 (head, 2, 2 + contentSectors);
         System.arraycopy (head, 0, image, 2 * SECTOR_SIZE, SECTOR_SIZE);
 
         System.arraycopy (content, 0, image, 3 * SECTOR_SIZE, content.length);

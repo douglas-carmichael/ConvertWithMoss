@@ -45,18 +45,12 @@ import de.mossgrabers.tools.StringUtils;
  */
 public class MV8000Creator extends AbstractCreator<ShortNameSettingsUI>
 {
-    private static final DestinationAudioFormat DESTINATION_FORMAT = new DestinationAudioFormat (new int []
+    private static final DestinationAudioFormat MV8000_DESTINATION_FORMAT = new DestinationAudioFormat (new int []
     {
         16
     }, MV8000Sample.SAMPLE_RATE, true);
 
-    /**
-     * The device keeps at least this number of frames of wave data behind the end point of a sample
-     * (no sample of the factory patches ends closer to the end of its data).
-     */
-    private static final int                    GUARD_FRAMES       = 2;
-
-    private static final Map<String, Integer>   CATEGORY_MAP       = new HashMap<> ();
+    private static final Map<String, Integer>   CATEGORY_MAP              = new HashMap<> ();
     static
     {
         CATEGORY_MAP.put (TagDetector.CATEGORY_PIANO, Integer.valueOf (1));
@@ -198,8 +192,8 @@ public class MV8000Creator extends AbstractCreator<ShortNameSettingsUI>
         if (sampleData.isEmpty ())
             throw new IOException ("Empty sample data in zone: " + zone.getName ());
 
-        this.logResampling (zone, DESTINATION_FORMAT);
-        final WaveFile waveFile = AudioFileUtils.convertToWav (sampleData.get (), DESTINATION_FORMAT);
+        this.logResampling (zone, MV8000_DESTINATION_FORMAT);
+        final WaveFile waveFile = AudioFileUtils.convertToWav (sampleData.get (), MV8000_DESTINATION_FORMAT);
         final int numChannels = waveFile.getFormatChunk ().getNumberOfChannels ();
         if (numChannels > 2)
         {
@@ -233,10 +227,6 @@ public class MV8000Creator extends AbstractCreator<ShortNameSettingsUI>
             if (!isOneShot && loop.getEnd () > loopStart)
                 endPoint = Math.min (loop.getEnd (), numFrames);
         }
-        // Pad the wave data with silence to keep the distance behind the end point which the
-        // device keeps for its own samples
-        final int paddedFrames = Math.max (numFrames, endPoint + GUARD_FRAMES);
-
         // Split the tuning into the coarse and fine tune fields
         final double tuning = zone.getTuning ();
         final int semitones = Math.clamp ((int) Math.round (tuning), -48, 48);
@@ -244,13 +234,21 @@ public class MV8000Creator extends AbstractCreator<ShortNameSettingsUI>
         final int fineTune = Math.clamp (64L + (int) Math.round ((tuning - semitones) * 100), 14, 114);
         final int rootKey = Math.clamp (zone.getKeyRoot () < 0 ? zone.getKeyLow () : zone.getKeyRoot (), 0, 127);
 
+        // The parameter tables of the firmware limit the lower bound of the velocity range to
+        // 1-126, the upper bound to 2-127 and the fades to 0-125; a range of a single velocity is
+        // therefore widened by 1
+        final int velocityLow = Math.clamp (zone.getVelocityLow (), 1, MV8000Smt.MAX_VELOCITY_LOW);
+        final int velocityHigh = Math.clamp (zone.getVelocityHigh (), velocityLow + 1, 127);
+        final int velocityFadeLow = Math.clamp (zone.getVelocityCrossfadeLow (), 0, MV8000Smt.MAX_VELOCITY_FADE);
+        final int velocityFadeHigh = Math.clamp (zone.getVelocityCrossfadeHigh (), 0, MV8000Smt.MAX_VELOCITY_FADE);
+
         final String baseName = createUniqueSampleName (zone.getName (), usedSampleNames, isStereo ? 10 : 12);
 
         final MV8000Partial partial = patch.getPartial (partialIndex);
         int nextSampleId = sampleId;
         for (int channel = 0; channel < numSlots; channel++)
         {
-            final byte [] waveData = extractChannelBigEndian (pcmData, numChannels, channel, paddedFrames);
+            final byte [] waveData = extractChannelBigEndian (pcmData, numChannels, channel, numFrames);
 
             // Re-use an already written sample with identical content and parameters, e.g. when
             // the same sample is mapped to several key ranges. The root key does not matter for
@@ -292,10 +290,10 @@ public class MV8000Creator extends AbstractCreator<ShortNameSettingsUI>
                 slot.setPanning (Math.clamp (64L + (int) Math.round (zone.getPanning () * 32.0), 32, 96));
             slot.setCoarseTune (coarseTune);
             slot.setFineTune (fineTune);
-            slot.setVelocityLow (Math.clamp (zone.getVelocityLow (), 1, 127));
-            slot.setVelocityFadeLow (Math.clamp (zone.getVelocityCrossfadeLow (), 0, 127));
-            slot.setVelocityHigh (Math.clamp (zone.getVelocityHigh (), 1, 127));
-            slot.setVelocityFadeHigh (Math.clamp (zone.getVelocityCrossfadeHigh (), 0, 127));
+            slot.setVelocityLow (velocityLow);
+            slot.setVelocityFadeLow (velocityFadeLow);
+            slot.setVelocityHigh (velocityHigh);
+            slot.setVelocityFadeHigh (velocityFadeHigh);
             slot.setPlayMode (isOneShot ? 1 : 0);
             slot.setKeyFollow (isKeyTracked ? Math.clamp (MV8000Smt.KEY_FOLLOW_OFF + Math.round (zone.getKeyTracking () * 8), 16, 48) : MV8000Smt.KEY_FOLLOW_OFF);
 

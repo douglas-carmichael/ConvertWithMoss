@@ -109,10 +109,19 @@ public class EmulatorXConstants
     public static final int    PRESET_NUM_VOICES       = 132;
     /** The size of the voice header chunk. */
     public static final int    VOICE_HEADER_SIZE       = 16;
+    /** The offset of the pitch bend up range in semitones (float) inside the voice header. */
+    public static final int    VOICE_HEADER_BEND_UP    = 7;
+    /** The offset of the pitch bend down range in semitones (float) inside the voice header. */
+    public static final int    VOICE_HEADER_BEND_DOWN  = 11;
     /** The size of a window chunk. */
     public static final int    WINDOW_SIZE             = 8;
     /** The size of the oscillator chunk. */
     public static final int    OSCILLATOR_SIZE         = 50;
+    /**
+     * The offset of the sample offset in percent of the sample length (float) inside the oscillator
+     * chunk, where the playback starts.
+     */
+    public static final int    OSCILLATOR_SAMPLE_START = 10;
     /** The offset of the transpose in semitones inside the oscillator chunk. */
     public static final int    OSCILLATOR_TRANSPOSE    = 14;
     /** The offset of the coarse tuning in semitones inside the oscillator chunk. */
@@ -120,8 +129,8 @@ public class EmulatorXConstants
     /** The offset of the fine tuning in cents inside the oscillator chunk. */
     public static final int    OSCILLATOR_FINE_TUNE    = 16;
     /**
-     * The offset of the Fixed Pitch Mode (1 = the keyboard does not transpose the voice) inside
-     * the oscillator chunk. Set in drum kits, effects and drones and in 'sfx:Dirt 1 NTP' of Orbit-3,
+     * The offset of the Fixed Pitch Mode (1 = the keyboard does not transpose the voice) inside the
+     * oscillator chunk. Set in drum kits, effects and drones and in 'sfx:Dirt 1 NTP' of Orbit-3,
      * which the name marks as non-transposing.
      */
     public static final int    OSCILLATOR_FIXED_PITCH  = 24;
@@ -137,6 +146,8 @@ public class EmulatorXConstants
     public static final int    FILTER_TYPE             = 4;
     /** The offset of the normalized cutoff inside the filter chunk. */
     public static final int    FILTER_CUTOFF           = 5;
+    /** The offset of the gain (the resonance) in the range of 0..1 inside the filter chunk. */
+    public static final int    FILTER_GAIN             = 9;
     /** The size of an envelope chunk. */
     public static final int    ENVELOPE_SIZE           = 64;
     /** The offset of the first envelope stage. */
@@ -145,6 +156,10 @@ public class EmulatorXConstants
     public static final int    ENVELOPE_STAGE_SIZE     = 9;
     /** The number of stages of an envelope. */
     public static final int    ENVELOPE_NUM_STAGES     = 6;
+    /** The offset of the mode inside an envelope chunk. */
+    public static final int    ENVELOPE_MODE           = 8;
+    /** The envelope mode whose times are rates relative to the tempo ('Factory' in the display). */
+    public static final int    ENVELOPE_MODE_TEMPO     = 2;
     /** The list type of the LFOs. */
     public static final String LFO_LIST_TYPE           = "LFOL";
     /** The tag of an LFO chunk. */

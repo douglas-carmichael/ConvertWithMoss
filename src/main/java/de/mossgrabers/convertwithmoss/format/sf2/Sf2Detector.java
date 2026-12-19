@@ -8,7 +8,10 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -75,7 +78,21 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
      */
     public Sf2Detector (final INotifier notifier)
     {
-        super ("SoundFont 2", "Sf2", notifier, new Sf2DetectorUI ("Sf2"), ".sf2");
+        this ("SoundFont 2", "Sf2", notifier, ".sf2");
+    }
+
+
+    /**
+     * Constructor for detectors of variants of the format.
+     *
+     * @param name The name of the format
+     * @param prefix The prefix to use for the metadata properties tags
+     * @param notifier The notifier
+     * @param fileEnding The file ending to search for
+     */
+    protected Sf2Detector (final String name, final String prefix, final INotifier notifier, final String fileEnding)
+    {
+        super (name, prefix, notifier, new Sf2DetectorUI (prefix), fileEnding);
     }
 
 
@@ -86,6 +103,9 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
         try
         {
             final Sf2File sf2File = new Sf2File (sourceFile);
+            final int numberOfRomZones = sf2File.getNumberOfRomZones ();
+            if (numberOfRomZones > 0)
+                this.notifier.log ("IDS_NOTIFY_SF1_SKIPPED_ROM_ZONES", Integer.toString (numberOfRomZones));
             final String name = FileUtils.getNameWithoutType (sourceFile);
             final String [] parts = AudioFileUtils.createPathParts (sourceFile.getParentFile (), this.sourceFolder, name);
             return this.parseSF2File (sourceFile, sf2File, parts);
@@ -230,11 +250,11 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
 
 
     /**
-     * The name of a preset has at most 19 characters in a SoundFont, longer names are cut off
-     * (e.g. 'PAD Poly800 Better' for the file 'PAD Poly800 Better Than a 106.sf2'). Libraries
-     * with one preset per file name the file and often leave the stored name as it was (e.g.
-     * 'Organ2' for 'BASS M1 Organ2.sf2'). Therefore, the file name is the name of the preset if
-     * the file contains only this preset.
+     * The name of a preset has at most 19 characters in a SoundFont, longer names are cut off (e.g.
+     * 'PAD Poly800 Better' for the file 'PAD Poly800 Better Than a 106.sf2'). Libraries with one
+     * preset per file name the file and often leave the stored name as it was (e.g. 'Organ2' for
+     * 'BASS M1 Organ2.sf2'). Therefore, the file name is the name of the preset if the file
+     * contains only this preset.
      *
      * @param presetName The name of the preset as stored in the SoundFont
      * @param sf2FileName The name of the SoundFont file without the file ending
@@ -484,7 +504,59 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
             group.setSampleZones (resultSamples);
         }
 
+        ensureUniqueSampleNames (groups);
         return groups;
+    }
+
+
+    /**
+     * Combining the names of a left and right sample to their common prefix can result in the same
+     * name for different stereo samples, e.g. 'C35 C1 A-L' and 'C35 R C1 A' become 'C35' for all
+     * key ranges. Since the name is used as the file name of the sample, all zones would refer to
+     * the same sample file. In that case the name of the left sample is used instead, without a
+     * trailing left channel marker like '-L', '_L', ' Left' or '(L)'.
+     *
+     * @param groups The groups with the combined samples
+     */
+    private static void ensureUniqueSampleNames (final List<IGroup> groups)
+    {
+        final Map<String, Set<String>> samplesByName = new HashMap<> ();
+        for (final IGroup group: groups)
+            for (final ISampleZone zone: group.getSampleZones ())
+                if (zone.getSampleData ().orElse (null) instanceof final Sf2SampleData sampleData)
+                    samplesByName.computeIfAbsent (zone.getName (), _ -> new HashSet<> ()).add (getSampleKey (sampleData));
+
+        for (final IGroup group: groups)
+            for (final ISampleZone zone: group.getSampleZones ())
+                if (zone.getSampleData ().orElse (null) instanceof final Sf2SampleData sampleData && samplesByName.get (zone.getName ()).size () > 1)
+                    zone.setName (removeLeftMarker (sampleData.getSample ().getName ()));
+    }
+
+
+    /**
+     * Remove a trailing left channel marker like '-L', '_L', ' Left' or '(L)' from a sample name.
+     *
+     * @param name The name of a left channel sample
+     * @return The name without the marker or the unchanged name if there is no marker or nothing
+     *         would be left
+     */
+    private static String removeLeftMarker (final String name)
+    {
+        final String result = name.replaceFirst ("(?:[ _.-]+(?:L|Left|LEFT)|\\s*\\((?:L|Left|LEFT)\\))$", "").trim ();
+        return result.isEmpty () ? name : result;
+    }
+
+
+    /**
+     * Create a key which identifies the left and right sample of a sample data. A sample which is
+     * used in several zones results in the same key.
+     *
+     * @param sampleData The sample data
+     * @return The key
+     */
+    private static String getSampleKey (final Sf2SampleData sampleData)
+    {
+        return sampleData.getSample ().getSampleIndex () + "/" + sampleData.getRightSample ().getSampleIndex ();
     }
 
 

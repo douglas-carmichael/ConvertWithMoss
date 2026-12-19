@@ -95,6 +95,8 @@ public class MainFrame extends AbstractFrame implements INotifier
 
     private static final String    ENABLE_DARK_MODE                    = "EnableDarkMode";
     private static final String    ANALYSIS_DETAILS                    = "AnalysisDetails";
+    private static final String    CHECK_SAMPLE_PITCH                  = "CheckSamplePitch";
+    private static final String    CHECK_LOOP_CLICKS                   = "CheckLoopClicks";
     private static final String    DESTINATION_CREATE_FOLDER_STRUCTURE = "DestinationCreateFolderStructure";
     private static final String    DESTINATION_ADD_NEW_FILES           = "DestinationAddNewFiles";
     private static final String    DESTINATION_FORMAT                  = "DestinationFormat";
@@ -281,7 +283,10 @@ public class MainFrame extends AbstractFrame implements INotifier
             this.clearSelection ();
             this.updateContentsButton ();
         });
-        this.destinationTypeTabPane.getSelectionModel ().selectedIndexProperty ().addListener ((_, _, _) -> this.clearSelection ());
+        this.destinationTypeTabPane.getSelectionModel ().selectedIndexProperty ().addListener ((_, _, _) -> {
+            this.clearSelection ();
+            this.updateDestinationType ();
+        });
         this.updateContentsButton ();
         final BorderPane sourcePane = new BorderPane ();
         sourcePane.setTop (sourceUpperPane.getPane ());
@@ -536,6 +541,7 @@ public class MainFrame extends AbstractFrame implements INotifier
         this.sourcePathField.getItems ().setAll (sourcePaths);
         this.sourcePathField.setEditable (true);
         SystemShortcuts.keepWorkingIn (this.sourcePathField);
+        PathCompletion.install (this.sourcePathField, () -> !this.isBatchMode ());
         if (!sourcePaths.isEmpty ())
         {
             final String selectedPath = sourcePaths.get (0);
@@ -555,6 +561,7 @@ public class MainFrame extends AbstractFrame implements INotifier
         this.destinationPathField.getItems ().addAll (destinationPaths);
         this.destinationPathField.setEditable (true);
         SystemShortcuts.keepWorkingIn (this.destinationPathField);
+        PathCompletion.install (this.destinationPathField, () -> false);
         if (!destinationPaths.isEmpty ())
             this.destinationPathField.getEditor ().setText (destinationPaths.get (0));
 
@@ -565,6 +572,8 @@ public class MainFrame extends AbstractFrame implements INotifier
 
         final int destinationType = this.config.getInteger (DESTINATION_TYPE, DEST_TYPE_PRESET);
         this.destinationTypeTabPane.getSelectionModel ().select (destinationType);
+        // The listener is not called if the selection did not change
+        this.updateDestinationType ();
 
         this.presetLibraryFilename.setText (this.config.getProperty (PRESET_LIBRARY_FILENAME, ""));
         this.performanceLibraryFilename.setText (this.config.getProperty (PERFORMANCE_LIBRARY_FILENAME, ""));
@@ -592,6 +601,8 @@ public class MainFrame extends AbstractFrame implements INotifier
         this.detectSettings.createFolderStructure = this.config.getBoolean (DESTINATION_CREATE_FOLDER_STRUCTURE, true);
         this.addNewFiles = this.config.getBoolean (DESTINATION_ADD_NEW_FILES, false);
         this.detectSettings.logAnalysisDetails = this.config.getBoolean (ANALYSIS_DETAILS, false);
+        this.detectSettings.checkSamplePitch = this.config.getBoolean (CHECK_SAMPLE_PITCH, false);
+        this.detectSettings.checkLoopClicks = this.config.getBoolean (CHECK_LOOP_CLICKS, false);
         this.enableDarkMode = this.config.getBoolean (ENABLE_DARK_MODE, false);
 
         this.setDarkMode (this.enableDarkMode);
@@ -648,6 +659,8 @@ public class MainFrame extends AbstractFrame implements INotifier
         this.config.setBoolean (DESTINATION_CREATE_FOLDER_STRUCTURE, this.detectSettings.createFolderStructure);
         this.config.setBoolean (DESTINATION_ADD_NEW_FILES, this.addNewFiles);
         this.config.setBoolean (ANALYSIS_DETAILS, this.detectSettings.logAnalysisDetails);
+        this.config.setBoolean (CHECK_SAMPLE_PITCH, this.detectSettings.checkSamplePitch);
+        this.config.setBoolean (CHECK_LOOP_CLICKS, this.detectSettings.checkLoopClicks);
         this.config.setBoolean (ENABLE_DARK_MODE, this.enableDarkMode);
     }
 
@@ -720,6 +733,8 @@ public class MainFrame extends AbstractFrame implements INotifier
         this.settingsDialog.createFolderStructureCheckbox.setSelected (this.detectSettings.createFolderStructure);
         this.settingsDialog.addNewFilesCheckbox.setSelected (this.addNewFiles);
         this.settingsDialog.analysisDetailsCheckbox.setSelected (this.detectSettings.logAnalysisDetails);
+        this.settingsDialog.checkSamplePitchCheckbox.setSelected (this.detectSettings.checkSamplePitch);
+        this.settingsDialog.checkLoopClicksCheckbox.setSelected (this.detectSettings.checkLoopClicks);
         this.settingsDialog.enableDarkModeCheckbox.setSelected (this.enableDarkMode);
 
         this.settingsDialog.display ().thenAccept (result -> {
@@ -728,6 +743,8 @@ public class MainFrame extends AbstractFrame implements INotifier
                 this.detectSettings.createFolderStructure = this.settingsDialog.createFolderStructureCheckbox.isSelected ();
                 this.addNewFiles = this.settingsDialog.addNewFilesCheckbox.isSelected ();
                 this.detectSettings.logAnalysisDetails = this.settingsDialog.analysisDetailsCheckbox.isSelected ();
+                this.detectSettings.checkSamplePitch = this.settingsDialog.checkSamplePitchCheckbox.isSelected ();
+                this.detectSettings.checkLoopClicks = this.settingsDialog.checkLoopClicksCheckbox.isSelected ();
                 this.enableDarkMode = this.settingsDialog.enableDarkModeCheckbox.isSelected ();
 
                 this.setDarkMode (this.enableDarkMode);
@@ -942,6 +959,19 @@ public class MainFrame extends AbstractFrame implements INotifier
     private void updateContentsButton ()
     {
         this.contentsButton.setVisible (this.sourceTaskPane.getSelectedFormatIndex () >= 0);
+    }
+
+
+    /**
+     * Inform the settings of all creators about the selected destination type.
+     */
+    private void updateDestinationType ()
+    {
+        final int selectedType = this.destinationTypeTabPane.getSelectionModel ().getSelectedIndex ();
+        final boolean isLibrary = selectedType == DEST_TYPE_PRESET_LIBRARY || selectedType == DEST_TYPE_PERFORMANCE_LIBRARY;
+        final boolean isPerformance = selectedType == DEST_TYPE_PERFORMANCE || selectedType == DEST_TYPE_PERFORMANCE_LIBRARY;
+        for (final ICreator<?> creator: this.backend.getCreators ())
+            creator.getSettings ().setDestinationType (isLibrary, isPerformance);
     }
 
 

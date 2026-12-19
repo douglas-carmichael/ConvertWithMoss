@@ -7,25 +7,37 @@ package de.mossgrabers.convertwithmoss.core;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.NoSuchFileException;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 import javax.sound.sampled.UnsupportedAudioFileException;
 
 import de.mossgrabers.convertwithmoss.core.algorithm.AudioSampleReducer;
+import de.mossgrabers.convertwithmoss.core.algorithm.KeySwitchSplitter;
 import de.mossgrabers.convertwithmoss.core.algorithm.LoopClickDetector;
 import de.mossgrabers.convertwithmoss.core.algorithm.LoopZeroSnapper;
 import de.mossgrabers.convertwithmoss.core.algorithm.MultiSampleReducer;
 import de.mossgrabers.convertwithmoss.core.algorithm.PitchDetector;
 import de.mossgrabers.convertwithmoss.core.creator.ICreator;
 import de.mossgrabers.convertwithmoss.core.detector.IDetector;
+import de.mossgrabers.convertwithmoss.core.model.IAudioMetadata;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultEnvelope;
@@ -41,7 +53,9 @@ import de.mossgrabers.convertwithmoss.format.akai.mpc.MPCModernDetector;
 import de.mossgrabers.convertwithmoss.format.akai.mpc1000.AkaiMPC1000Detector;
 import de.mossgrabers.convertwithmoss.format.akai.mpc2000.AkaiMPC2000Detector;
 import de.mossgrabers.convertwithmoss.format.akai.mpc60.AkaiMPC60Detector;
+import de.mossgrabers.convertwithmoss.format.akai.s1000.AkaiS1000Creator;
 import de.mossgrabers.convertwithmoss.format.akai.s1000.AkaiS1000Detector;
+import de.mossgrabers.convertwithmoss.format.akai.s700.AkaiS700Detector;
 import de.mossgrabers.convertwithmoss.format.akai.s900.AkaiS900Detector;
 import de.mossgrabers.convertwithmoss.format.bitwig.BitwigMultisampleCreator;
 import de.mossgrabers.convertwithmoss.format.bitwig.BitwigMultisampleDetector;
@@ -58,6 +72,7 @@ import de.mossgrabers.convertwithmoss.format.directwave.DirectWaveDetector;
 import de.mossgrabers.convertwithmoss.format.disting.DistingExCreator;
 import de.mossgrabers.convertwithmoss.format.disting.DistingExDetector;
 import de.mossgrabers.convertwithmoss.format.dls.DlsDetector;
+import de.mossgrabers.convertwithmoss.format.dream.Dream94bDetector;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkMultiCreator;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkMultiDetector;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkPresetCreator;
@@ -78,6 +93,8 @@ import de.mossgrabers.convertwithmoss.format.ensoniq.epsasr.EnsoniqEpsAsrDetecto
 import de.mossgrabers.convertwithmoss.format.ensoniq.mirage.MirageDetector;
 import de.mossgrabers.convertwithmoss.format.exs.EXS24Creator;
 import de.mossgrabers.convertwithmoss.format.exs.EXS24Detector;
+import de.mossgrabers.convertwithmoss.format.gig.GigCreator;
+import de.mossgrabers.convertwithmoss.format.gig.GigDetector;
 import de.mossgrabers.convertwithmoss.format.groovesynthesis.ThirdWaveCreator;
 import de.mossgrabers.convertwithmoss.format.groovesynthesis.ThirdWaveDetector;
 import de.mossgrabers.convertwithmoss.format.isla.s2400.S2400Creator;
@@ -95,6 +112,8 @@ import de.mossgrabers.convertwithmoss.format.music1010.bento.BentoCreator;
 import de.mossgrabers.convertwithmoss.format.music1010.bento.BentoDetector;
 import de.mossgrabers.convertwithmoss.format.music1010.blackbox.Music1010Creator;
 import de.mossgrabers.convertwithmoss.format.music1010.blackbox.Music1010Detector;
+import de.mossgrabers.convertwithmoss.format.ni.battery.BatteryCreator;
+import de.mossgrabers.convertwithmoss.format.ni.battery.BatteryDetector;
 import de.mossgrabers.convertwithmoss.format.ni.kontakt.KontaktCreator;
 import de.mossgrabers.convertwithmoss.format.ni.kontakt.KontaktDetector;
 import de.mossgrabers.convertwithmoss.format.ni.maschine.MaschineCreator;
@@ -111,6 +130,7 @@ import de.mossgrabers.convertwithmoss.format.roland.mv8000.MV8000Creator;
 import de.mossgrabers.convertwithmoss.format.roland.mv8000.MV8000Detector;
 import de.mossgrabers.convertwithmoss.format.roland.s1xx.S1xxDetector;
 import de.mossgrabers.convertwithmoss.format.roland.s5xx.S5xxDetector;
+import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Creator;
 import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Detector;
 import de.mossgrabers.convertwithmoss.format.roland.sp404mk2.SP404Mk2Creator;
 import de.mossgrabers.convertwithmoss.format.roland.sp404mk2.SP404Mk2Detector;
@@ -119,6 +139,7 @@ import de.mossgrabers.convertwithmoss.format.roland.zencore.ZenCoreDetector;
 import de.mossgrabers.convertwithmoss.format.samplefile.SampleFileDetector;
 import de.mossgrabers.convertwithmoss.format.sequential.prophetx.ProphetXCreator;
 import de.mossgrabers.convertwithmoss.format.sequential.prophetx.ProphetXDetector;
+import de.mossgrabers.convertwithmoss.format.sf2.Sf1Detector;
 import de.mossgrabers.convertwithmoss.format.sf2.Sf2Creator;
 import de.mossgrabers.convertwithmoss.format.sf2.Sf2Detector;
 import de.mossgrabers.convertwithmoss.format.sfz.SfzCreator;
@@ -197,6 +218,8 @@ public class ConverterBackend
     private final List<IMultisampleSource> collectedPresetSources      = new ArrayList<> ();
     private final List<IPerformanceSource> collectedPerformanceSources = new ArrayList<> ();
     private final List<ContentsEntry>      contentsEntries             = new ArrayList<> ();
+    /** The names of the presets which were created in each destination folder during a run. */
+    private final Map<File, Set<String>>   createdPresetNames          = new HashMap<> ();
 
 
     /**
@@ -221,6 +244,7 @@ public class ConverterBackend
         this.detectors.add (new AkaiMPC1000Detector (notifier));
         this.detectors.add (new AkaiMPC2000Detector (notifier));
         this.detectors.add (new MPCModernDetector (notifier));
+        this.detectors.add (new AkaiS700Detector (notifier));
         this.detectors.add (new AkaiS900Detector (notifier));
         this.detectors.add (new AkaiS1000Detector (notifier));
         this.detectors.add (new SynclavierVDetector (notifier));
@@ -231,6 +255,7 @@ public class ConverterBackend
         this.detectors.add (new TX16WxDetector (notifier));
         this.detectors.add (new DecentSamplerDetector (notifier));
         this.detectors.add (new DlsDetector (notifier));
+        this.detectors.add (new Dream94bDetector (notifier));
         this.detectors.add (new EmaxDetector (notifier));
         this.detectors.add (new Emulator1Detector (notifier));
         this.detectors.add (new Emulator2Detector (notifier));
@@ -243,6 +268,7 @@ public class ConverterBackend
         this.detectors.add (new MirageDetector (notifier));
         this.detectors.add (new DistingExDetector (notifier));
         this.detectors.add (new FairlightCmi3Detector (notifier));
+        this.detectors.add (new GigDetector (notifier));
         this.detectors.add (new DirectWaveDetector (notifier));
         this.detectors.add (new ThirdWaveDetector (notifier));
         this.detectors.add (new S2400Detector (notifier));
@@ -252,6 +278,7 @@ public class ConverterBackend
         this.detectors.add (new KurzweilDetector (notifier));
         this.detectors.add (new PC3Detector (notifier));
         this.detectors.add (new EXS24Detector (notifier));
+        this.detectors.add (new BatteryDetector (notifier));
         this.detectors.add (new KontaktDetector (notifier));
         this.detectors.add (new MaschineDetector (notifier));
         this.detectors.add (new PolyendTrackerDetector (notifier));
@@ -267,6 +294,7 @@ public class ConverterBackend
         this.detectors.add (new SampleFileDetector (notifier));
         this.detectors.add (new ProphetXDetector (notifier));
         this.detectors.add (new SfzDetector (notifier));
+        this.detectors.add (new Sf1Detector (notifier));
         this.detectors.add (new Sf2Detector (notifier));
         this.detectors.add (new OmnisphereDetector (notifier));
         this.detectors.add (new SynclavierRegenDetector (notifier));
@@ -281,6 +309,7 @@ public class ConverterBackend
         this.creators.add (new BentoCreator (notifier));
         this.creators.add (new Music1010Creator (notifier));
         this.creators.add (new AbletonCreator (notifier));
+        this.creators.add (new AkaiS1000Creator (notifier));
         this.creators.add (new AkpCreator (notifier));
         this.creators.add (new MPCKeygroupCreator (notifier));
         this.creators.add (new SynclavierVCreator (notifier));
@@ -300,6 +329,7 @@ public class ConverterBackend
         this.creators.add (new TonverkPresetCreator (notifier));
         this.creators.add (new FairlightCmi3Creator (notifier));
         this.creators.add (new DistingExCreator (notifier));
+        this.creators.add (new GigCreator (notifier));
         this.creators.add (new DirectWaveCreator (notifier));
         this.creators.add (new ThirdWaveCreator (notifier));
         this.creators.add (new S2400Creator (notifier));
@@ -308,12 +338,14 @@ public class ConverterBackend
         this.creators.add (new KurzweilCreator (notifier));
         this.creators.add (new PC3Creator (notifier));
         this.creators.add (new EXS24Creator (notifier));
+        this.creators.add (new BatteryCreator (notifier));
         this.creators.add (new KontaktCreator (notifier));
         this.creators.add (new MaschineCreator (notifier));
         this.creators.add (new PolyendTrackerCreator (notifier));
         this.creators.add (new RenoiseCreator (notifier));
         this.creators.add (new MC707Creator (notifier));
         this.creators.add (new MV8000Creator (notifier));
+        this.creators.add (new S770Creator (notifier));
         this.creators.add (new SP404Mk2Creator (notifier));
         this.creators.add (new ZenCoreCreator (notifier));
         this.creators.add (new SxtCreator (notifier));
@@ -398,6 +430,7 @@ public class ConverterBackend
         this.collectedPresetSources.clear ();
         this.collectedPerformanceSources.clear ();
         this.contentsEntries.clear ();
+        this.createdPresetNames.clear ();
 
         this.notifier.log ("TITLE");
         if (this.onlyContents)
@@ -510,7 +543,11 @@ public class ConverterBackend
         if (this.detectionSettings.wantsMultipleFiles)
         {
             if (!this.onlyAnalyse)
-                this.collectedPresetSources.add (multisampleSource);
+                for (final IMultisampleSource source: this.splitKeySwitches (multisampleSource))
+                {
+                    this.ensureUniquePresetName (this.detectionSettings.outputFolder, source);
+                    this.collectedPresetSources.add (source);
+                }
             this.notifier.log ("IDS_NOTIFY_COLLECTING", multisampleSource.getName ());
             return;
         }
@@ -521,6 +558,37 @@ public class ConverterBackend
             return;
         }
 
+        for (final IMultisampleSource source: this.splitKeySwitches (multisampleSource))
+            this.createPreset (source);
+    }
+
+
+    /**
+     * Split the given multi-sample into one multi-sample for each key-switch, if it uses
+     * key-switches and the creator cannot store them. Otherwise, all articulations would play at
+     * the same time.
+     *
+     * @param multisampleSource The multi-sample
+     * @return The multi-samples to create, only the given one if it does not need to be split
+     */
+    private List<IMultisampleSource> splitKeySwitches (final IMultisampleSource multisampleSource)
+    {
+        if (this.creator.supportsKeySwitches () || !multisampleSource.hasKeySwitches ())
+            return Collections.singletonList (multisampleSource);
+
+        final List<IMultisampleSource> multisampleSources = KeySwitchSplitter.split (multisampleSource);
+        this.notifier.log ("IDS_NOTIFY_KEYSWITCH_SPLIT", multisampleSource.getName (), Integer.toString (multisampleSources.size ()));
+        return multisampleSources;
+    }
+
+
+    /**
+     * Create the preset for one multi-sample.
+     *
+     * @param multisampleSource The multi-sample
+     */
+    private void createPreset (final IMultisampleSource multisampleSource)
+    {
         try
         {
             // Checked before the output folder is created, so that a source which the creator
@@ -528,6 +596,7 @@ public class ConverterBackend
             if (!this.creator.canCreatePreset (multisampleSource))
                 return;
             final File multisampleOutputFolder = calcOutputFolder (this.detectionSettings.outputFolder, multisampleSource.getSubPath (), this.detectionSettings.createFolderStructure);
+            this.ensureUniquePresetName (multisampleOutputFolder, multisampleSource);
             this.creator.createPreset (multisampleOutputFolder, multisampleSource);
         }
         catch (final NoSuchFileException | FileNotFoundException ex)
@@ -640,6 +709,7 @@ public class ConverterBackend
     {
         this.limitTruncatedSamples (multisampleSource);
         ensureSafeSampleFileNames (multisampleSource);
+        ensureUniqueSampleFileNames (multisampleSource);
         final int sourceMiddleRoot = getMiddleRoot (multisampleSource);
         this.processSamples (multisampleSource);
         this.applyDefaultEnvelope (multisampleSource);
@@ -655,7 +725,8 @@ public class ConverterBackend
      * instrument was usually transposed when it was recorded - another footage, a frequency ratio
      * of one half or two, a transposed patch - and the source plays exactly the same way, so
      * nothing is changed. A multi-sample whose samples are not clearly pitched, or whose zones do
-     * not agree with each other, is not reported at all.
+     * not agree with each other, is not reported at all. Since measuring the pitch takes time, the
+     * check is only done if it is enabled in the settings.
      *
      * @param multisampleSource The multi-sample to check
      */
@@ -663,7 +734,7 @@ public class ConverterBackend
     {
         // The transposition to the measured pitch has already reported it - but analysing does not
         // transpose
-        if (!this.onlyAnalyse && this.detectionSettings.transposeToPitch && this.detectionSettings.needsProcessing ())
+        if (!this.detectionSettings.checkSamplePitch || (!this.onlyAnalyse && this.detectionSettings.transposeToPitch && this.detectionSettings.needsProcessing ()))
             return;
 
         final Optional<PitchDetector.Result> result = PitchDetector.detect (multisampleSource.getGroups ());
@@ -713,12 +784,16 @@ public class ConverterBackend
      * loops which still click and does not recommend the snapping again. If the loops which still
      * click were cross-faded, only loops which start at the beginning of their sample are left,
      * which have no audio for a cross-fade. Nothing is changed and a sample which cannot be read is
-     * simply skipped.
+     * simply skipped. Since measuring the loops takes time, the check is only done if it is enabled
+     * in the settings.
      *
      * @param multisampleSource The multi-sample to check
      */
     private void checkLoopClicks (final IMultisampleSource multisampleSource)
     {
+        if (!this.detectionSettings.checkLoopClicks)
+            return;
+
         final Optional<LoopClickDetector.Result> result = LoopClickDetector.detect (multisampleSource.getGroups ());
         if (result.isPresent ())
         {
@@ -864,11 +939,11 @@ public class ConverterBackend
                 if (ZoneChannels.isSplitStereo (groups))
                 {
                     this.notifier.log ("IDS_PROCESSING_COMBINE_TO_STEREO");
-                    final Optional<IGroup> stereoGroup = ZoneChannels.combineSplitStereo (groups);
-                    if (stereoGroup.isPresent ())
+                    final Optional<List<IGroup>> stereoGroups = ZoneChannels.combineSplitStereoByKeySwitch (groups);
+                    if (stereoGroups.isPresent ())
                     {
                         groups.clear ();
-                        groups.add (stereoGroup.get ());
+                        groups.addAll (stereoGroups.get ());
                     }
                     else
                         this.notifier.logError ("IDS_NOTIFY_NOT_COMBINED_TO_STEREO");
@@ -1061,6 +1136,137 @@ public class ConverterBackend
 
 
     /**
+     * Give a preset a name which no other preset of the conversion has in the same destination
+     * folder. The creators name the files and folders of a preset after it - e.g. the folder of its
+     * samples - so two presets of the same name (e.g. 'Dual Mode #2' in two banks of an Emax hard
+     * disk image) would write their samples into one folder, where the samples of the second one
+     * replace those of the first one. The second one gets the suffix ' (2)', like a file which
+     * createUniqueFilename names.
+     *
+     * @param folder The destination folder of the preset
+     * @param multisampleSource The preset
+     */
+    private void ensureUniquePresetName (final File folder, final IMultisampleSource multisampleSource)
+    {
+        final Set<String> names = this.createdPresetNames.computeIfAbsent (folder, _ -> new HashSet<> ());
+        final String name = multisampleSource.getName ();
+        String uniqueName = name;
+        int counter = 1;
+        while (!names.add (SafeFileNames.create (uniqueName).toLowerCase (Locale.US)))
+        {
+            counter++;
+            uniqueName = name + " (" + counter + ")";
+        }
+        if (counter == 1)
+            return;
+        this.notifier.log ("IDS_NOTIFY_PRESET_RENAMED", name, uniqueName);
+        multisampleSource.setName (uniqueName);
+    }
+
+
+    /**
+     * Give zones which have the same name but play different audio different names. The name of a
+     * zone becomes the name of its sample file, so such zones would end up in one file and all but
+     * one of them would play the wrong audio, e.g. the two different voices 'Vox 1 C3' of the
+     * Emulator II disk '60's Organ'. Names which differ only in case address the same file on
+     * Windows and macOS. Zones which play the same audio keep their common name: the same sample
+     * data, or sample data of the same format and content, e.g. a SoundFont sample which several
+     * zones play. The content is only compared for zones whose names clash.
+     *
+     * @param multisampleSource The multi-sample source
+     */
+    private static void ensureUniqueSampleFileNames (final IMultisampleSource multisampleSource)
+    {
+        final Set<String> usedNames = new HashSet<> ();
+        for (final IGroup group: multisampleSource.getGroups ())
+            for (final ISampleZone zone: group.getSampleZones ())
+                usedNames.add (zone.getName ().toLowerCase (Locale.US));
+
+        final Map<String, List<NamedAudio>> audiosByName = new HashMap<> ();
+        final Map<ISampleData, byte []> fingerprints = new IdentityHashMap<> ();
+        for (final IGroup group: multisampleSource.getGroups ())
+            for (final ISampleZone zone: group.getSampleZones ())
+            {
+                final Optional<ISampleData> sampleData = zone.getSampleData ();
+                if (sampleData.isEmpty ())
+                    continue;
+                final List<NamedAudio> audios = audiosByName.computeIfAbsent (zone.getName ().toLowerCase (Locale.US), _ -> new ArrayList<> ());
+                final Optional<NamedAudio> sameAudio = audios.stream ().filter (audio -> isSameAudio (audio.sampleData (), sampleData.get (), fingerprints)).findFirst ();
+                if (sameAudio.isPresent ())
+                {
+                    zone.setName (sameAudio.get ().name ());
+                    continue;
+                }
+                if (!audios.isEmpty ())
+                {
+                    int number = audios.size () + 1;
+                    while (usedNames.contains ((zone.getName () + " " + number).toLowerCase (Locale.US)))
+                        number++;
+                    zone.setName (zone.getName () + " " + number);
+                    usedNames.add (zone.getName ().toLowerCase (Locale.US));
+                }
+                audios.add (new NamedAudio (sampleData.get (), zone.getName ()));
+            }
+    }
+
+
+    /**
+     * Check if two sample data play the same audio: they are the same object or have the same
+     * format and content.
+     *
+     * @param first The first sample data
+     * @param second The second sample data
+     * @param fingerprints The fingerprints of the content which were already calculated
+     * @return True if the audio is the same; also if it cannot be read, since then nothing can be
+     *         written anyway
+     */
+    private static boolean isSameAudio (final ISampleData first, final ISampleData second, final Map<ISampleData, byte []> fingerprints)
+    {
+        if (first == second)
+            return true;
+        try
+        {
+            final IAudioMetadata firstMetadata = first.getAudioMetadata ();
+            final IAudioMetadata secondMetadata = second.getAudioMetadata ();
+            if (firstMetadata.getChannels () != secondMetadata.getChannels () || firstMetadata.getSampleRate () != secondMetadata.getSampleRate () || firstMetadata.getBitResolution () != secondMetadata.getBitResolution () || firstMetadata.getNumberOfSamples () != secondMetadata.getNumberOfSamples ())
+                return false;
+            return Arrays.equals (getFingerprint (first, fingerprints), getFingerprint (second, fingerprints));
+        }
+        catch (final IOException _)
+        {
+            return true;
+        }
+    }
+
+
+    /**
+     * Get the fingerprint of the content of a sample data, calculated once.
+     *
+     * @param sampleData The sample data
+     * @param fingerprints The fingerprints which were already calculated
+     * @return The fingerprint
+     * @throws IOException Could not read the sample data
+     */
+    private static byte [] getFingerprint (final ISampleData sampleData, final Map<ISampleData, byte []> fingerprints) throws IOException
+    {
+        final byte [] existing = fingerprints.get (sampleData);
+        if (existing != null)
+            return existing;
+        try (final DigestOutputStream output = new DigestOutputStream (OutputStream.nullOutputStream (), MessageDigest.getInstance ("SHA-256")))
+        {
+            sampleData.writeSample (output);
+            final byte [] fingerprint = output.getMessageDigest ().digest ();
+            fingerprints.put (sampleData, fingerprint);
+            return fingerprint;
+        }
+        catch (final NoSuchAlgorithmException ex)
+        {
+            throw new IOException (ex);
+        }
+    }
+
+
+    /**
      * Apply a volume envelopes if none are set based on the category of the multi-sample source.
      *
      * @param multisampleSource The multi-sample source
@@ -1121,5 +1327,17 @@ public class ConverterBackend
     {
         final String name = this.detectionSettings.wantsMultipleFiles && !libraryName.isEmpty () ? libraryName : performanceSources.get (0).getName ();
         return SafeFileNames.create (name);
+    }
+
+
+    /**
+     * The audio of a zone and the name which its sample file gets.
+     *
+     * @param sampleData The audio
+     * @param name The name
+     */
+    private record NamedAudio (ISampleData sampleData, String name)
+    {
+        // Intentionally empty
     }
 }
