@@ -43,6 +43,14 @@
   * Improved: Zones which play the same sample share its audio, so that destination formats which support it store the audio only once, e.g. the 17 samples of a piano with 1056 zones. This also applies if the samples are processed (e.g. trimmed, normalized or reduced in bit depth), with all source formats.
   * Fixed: Samples in written SoundFont 2 files could start too early. Each sample with an odd length moved the start of all following samples by 1 more frame, e.g. by up to 576 frames in a file with 2112 samples, and the 2 channels of a stereo sample against each other.
   * Fixed: The filter cutoff in written SoundFont 2 files was limited to 1500Hz-13.5kHz, e.g. a cutoff of 115Hz was written as 1500Hz, which sounded far too bright. The full range of the format (about 20Hz to 20kHz) is now used.
+* Synclavier Regen (updated to firmware 1.20)
+  * New: The layers of the patch list (since firmware 1.10) are read and written. Before, all layers of a partial were read as playing together at all velocities. Velocity ranges without cross-fades are now written as the layers of one partial, which leaves the other partials free and allows more than 12 velocity ranges.
+  * New: Round-robin and random zones are written as randomly selected layers, before all of them were played at once. Randomly selected layers are read as random zones.
+  * New: The pitch bend range is read and written, before it was always 2 semitones.
+  * New: The sustain level offset of the note filter envelope is read.
+  * Fixed: Partials with more than 128 zones were written with entries which the Regen ignores. The zones are distributed to several layers or partials.
+  * Fixed: Zones with different velocity ranges in the same group were written with one common velocity range and therefore overlapped.
+  * Fixed: Zones with the velocity range 1-127 were written as velocity limited.
 * GigaStudio/GigaSampler
   * Fixed: Mono samples which share keys with stereo samples are written as stereo samples since GigaStudio does not support mixing them.
 
