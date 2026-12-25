@@ -15,8 +15,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -35,10 +38,13 @@ import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ILfoModulator;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultEnvelope;
@@ -48,7 +54,6 @@ import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultGroup;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.core.settings.MetadataWithSearchHeightSettingsUI;
-import de.mossgrabers.convertwithmoss.core.utils.NoteParser;
 import de.mossgrabers.convertwithmoss.file.StreamUtils;
 import de.mossgrabers.tools.FileUtils;
 import de.mossgrabers.tools.XMLUtils;
@@ -61,6 +66,7 @@ import de.mossgrabers.tools.XMLUtils;
  */
 public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSettingsUI>
 {
+    private static final String                  TAG_PITCH             = "Pitch";
     private static final String                  FILE_INDICATOR        = "file:///";
     private static final String                  ERR_BAD_METADATA_FILE = "IDS_NOTIFY_ERR_BAD_METADATA_FILE";
     private static final String                  ERR_LOAD_FILE         = "IDS_NOTIFY_ERR_LOAD_FILE";
@@ -71,6 +77,36 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
     private static final Map<String, LoopType>   LOOP_MODES            = new HashMap<> ();
     private static final Map<String, FilterType> FILTER_TYPES          = new HashMap<> ();
     private static final Map<String, Integer>    FILTER_POLES          = new HashMap<> ();
+
+    /** The conditions of a group switcher which are not supported. */
+    private static final String []               UNSUPPORTED_SWITCHES  =
+    {
+        "tx:source",
+        "tx:rand-lo",
+        "tx:rand-hi",
+        "tx:bpm-lo",
+        "tx:bpm-hi",
+        "tx:seq-length",
+        "tx:seq-pos",
+        "tx:key-up",
+        "tx:key-down",
+        "tx:key-prev"
+    };
+
+    /** TX16Wx uses the canonical MIDI octave names: C-1 is MIDI note 0, middle C (60) is C4. */
+    private static final Pattern                 NOTE_NAME_PATTERN     = Pattern.compile ("([A-G])([#B]?)(-?\\d{1,2})");
+    /** The semi-tone offsets of the note names A to G. */
+    private static final int []                  NOTE_OFFSETS          =
+    {
+        9,
+        11,
+        0,
+        2,
+        4,
+        5,
+        7
+    };
+
     static
     {
         LOOP_MODES.put ("Forward", LoopType.FORWARDS);
@@ -221,6 +257,10 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
                 midiChannel = XMLUtils.getIntegerAttribute (slotElement, TX16WxTag.MIDI_CHANNEL, 1) - 1;
             instrumentSource.setMidiChannel (midiChannel);
 
+            // 'by-solo' only indicates that the slot is muted since another slot is soloed
+            instrumentSource.setMute ("true".equals (slotElement.getAttribute (TX16WxTag.SLOT_MUTE)));
+            instrumentSource.setSolo ("true".equals (slotElement.getAttribute (TX16WxTag.SLOT_SOLO)));
+
             final Element volumeElement = XMLUtils.getChildElementByName (slotElement, TX16WxTag.SLOT_VOLUME);
             if (volumeElement != null)
                 instrumentSource.setGain (this.parseVolume (volumeElement, TX16WxTag.VALUE));
@@ -234,7 +274,7 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
                 instrumentSource.setTranspose (XMLUtils.getIntegerAttribute (transposeElement, TX16WxTag.VALUE, 0));
 
             final Element detuneElement = XMLUtils.getChildElementByName (slotElement, TX16WxTag.SLOT_DETUNE);
-            if (transposeElement != null)
+            if (detuneElement != null)
                 instrumentSource.setTuning (XMLUtils.getIntegerAttribute (detuneElement, TX16WxTag.VALUE, 0));
 
             // Don't use the name from the XML since it might only be something like "CH01"
@@ -273,6 +313,7 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
             name = FileUtils.getNameWithoutType (sourceFile);
 
         final IMultisampleSource multisampleSource = this.createMultisampleSource (sourceFile, name, groups);
+        multisampleSource.setDefaultKeySwitch (getDefaultKeySwitch (topElement));
         final String category = topElement.getAttribute (TX16WxTag.PROGRAM_ICON);
         if (category != null && !category.isBlank ())
             multisampleSource.getMetadata ().setCategory (category);
@@ -433,12 +474,18 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
         // A one-shot ignores a note-off and always plays the sample to its end
         final boolean isOneShot = "Oneshot".equals (playMode);
 
+        final Element switcherElement = getSwitcher (groupElement);
+        if (switcherElement != null)
+            group.setKeySwitch (this.parseKeySwitch (group, switcherElement));
+
         Optional<IFilter> filter = Optional.empty ();
         Optional<IEnvelopeModulator> pitchModulator = Optional.empty ();
         int pitchbend = -1;
 
         IEnvelope ampEnvelope = null;
         double ampVelocity = 0;
+        Element lfoSoundShapeElement = null;
+        List<TX16WxModulator> lfoModulators = Collections.emptyList ();
         final String soundShape = groupElement.getAttribute (TX16WxTag.SOUND_SHAPE);
         if (soundShape != null && !soundShape.isBlank ())
         {
@@ -472,6 +519,8 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
 
                 filter = this.parseFilter (soundShapeElement, modulators);
                 pitchModulator = parsePitchModulator (soundShapeElement, modulators);
+                lfoSoundShapeElement = soundShapeElement;
+                lfoModulators = modulators;
                 final int bend = parsePitchbend (modulators);
                 if (bend > 0)
                     pitchbend = bend;
@@ -509,6 +558,12 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
 
                 zone.getAmplitudeVelocityModulator ().setDepth (ampVelocity);
                 zone.getAmplitudeEnvelopeModulator ().setSource (ampEnvelope);
+
+                if (lfoSoundShapeElement != null)
+                {
+                    applyLfo (zone.getPitchLfoModulator (), lfoSoundShapeElement, lfoModulators, 1.0 / IEnvelope.MAX_ENVELOPE_DEPTH, TAG_PITCH, "Pitch (raw)", "Pitch (Raw)");
+                    applyLfo (zone.getAmplitudeLfoModulator (), lfoSoundShapeElement, lfoModulators, 1.0 / ILfoModulator.MAX_VOLUME_DEPTH, "Volume");
+                }
             }
         }
 
@@ -704,6 +759,103 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
                     cutoffModulator.setSource (envelope.get ());
             }
         }
+
+        applyLfo (filter.getCutoffLfoModulator (), soundShapeElement, modulators, 1.0 / IEnvelope.MAX_ENVELOPE_DEPTH, "Filter 1 Freq", "Filter 2 Freq");
+    }
+
+
+    /**
+     * Apply the first modulation entry from one of the two LFOs to one of the given destinations to
+     * an LFO modulator. The amounts of pitch and cutoff are in cents, the one of the volume in dB.
+     * The amplitude of the LFO scales the amounts. If the via source of the entry is the modulation
+     * wheel, the modulation scales between the amount (wheel down) and the via amount (wheel up);
+     * other via sources are ignored. Tempo synchronization is not converted, the rate in Hertz is
+     * always used.
+     *
+     * @param modulator The LFO modulator to fill
+     * @param soundShapeElement The sound shape element which contains the LFOs
+     * @param modulators The modulation entries
+     * @param scale The factor which converts an amount into the depth of the model
+     * @param destinations The destinations to match
+     */
+    private static void applyLfo (final ILfoModulator modulator, final Element soundShapeElement, final List<TX16WxModulator> modulators, final double scale, final String... destinations)
+    {
+        for (final TX16WxModulator entry: modulators)
+        {
+            if (!entry.isEnabled () || !entry.isSource ("LFO1", "LFO2") || !entry.isDestination (destinations))
+                continue;
+            final Optional<Double> amountValue = entry.getModAmountValue ();
+            if (amountValue.isEmpty ())
+                continue;
+
+            final Element lfoElement = XMLUtils.getChildElementByName (soundShapeElement, entry.isSource ("LFO1") ? TX16WxTag.LFO_1 : TX16WxTag.LFO_2);
+            final double amplitude = lfoElement == null ? 1.0 : parseNormalizedVolume (lfoElement, TX16WxTag.LFO_AMPLITUDE);
+            final double amount = amountValue.get ().doubleValue ();
+            modulator.setDepth (Math.clamp (amount * amplitude * scale, -1.0, 1.0));
+
+            if (entry.isVia ("Mod Wheel"))
+            {
+                final Optional<Double> amountViaValue = entry.getModAmountViaValue ();
+                if (amountViaValue.isPresent ())
+                    modulator.getDepthModWheelModulator ().setDepth (Math.clamp ((amountViaValue.get ().doubleValue () - amount) * amplitude * scale, -1.0, 1.0));
+            }
+
+            if (lfoElement != null)
+            {
+                final ILfo lfo = modulator.getSource ();
+                lfo.setWaveform (getLfoWaveform (lfoElement.getAttribute (TX16WxTag.LFO_TYPE)));
+                final double rate = parseFrequency (lfoElement.getAttribute (TX16WxTag.LFO_RATE));
+                if (rate > 0)
+                    lfo.setRate (rate);
+                lfo.setFadeIn (parseTime (lfoElement, TX16WxTag.LFO_FADE_IN));
+                lfo.setStartPhase (Math.clamp (parsePercentage (lfoElement, TX16WxTag.LFO_POSITION), 0.0, 1.0));
+                lfo.setKeySync ("Key".equals (lfoElement.getAttribute (TX16WxTag.LFO_SYNC)));
+            }
+            return;
+        }
+    }
+
+
+    /**
+     * Map the TX16Wx LFO type to the wave form. Exponent has no counterpart and is read as a
+     * triangle.
+     *
+     * @param type The LFO type
+     * @return The wave form
+     */
+    private static LfoWaveform getLfoWaveform (final String type)
+    {
+        return switch (type)
+        {
+            case "Sinus" -> LfoWaveform.SINE;
+            case "Sawtooth" -> LfoWaveform.SAWTOOTH_UP;
+            case "Square" -> LfoWaveform.SQUARE;
+            default -> LfoWaveform.TRIANGLE;
+        };
+    }
+
+
+    /**
+     * Parse a frequency like '5.00 Hz', '0.75Hz' or '1.2kHz'.
+     *
+     * @param value The value to parse
+     * @return The frequency in Hertz or -1 if it cannot be parsed
+     */
+    private static double parseFrequency (final String value)
+    {
+        if (value == null || value.isBlank ())
+            return -1;
+        final String text = value.trim ();
+        final boolean isKiloHertz = text.toLowerCase (Locale.US).endsWith ("khz");
+        try
+        {
+            final double number = Double.parseDouble (text.replaceAll ("(?i)\\s*k?hz$", ""));
+            return isKiloHertz ? number * 1000.0 : number;
+        }
+        catch (final NumberFormatException _)
+        {
+            return -1;
+        }
     }
 
 
@@ -718,7 +870,7 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
     private static Optional<IEnvelopeModulator> parsePitchModulator (final Element soundShapeElement, final List<TX16WxModulator> modulators)
     {
         for (final TX16WxModulator modulator: modulators)
-            if (modulator.isSource ("ENV1", "ENV2") && modulator.isDestination ("Pitch", "Pitch (Raw)"))
+            if (modulator.isSource ("ENV1", "ENV2") && modulator.isDestination (TAG_PITCH, "Pitch (Raw)"))
             {
                 final Optional<Integer> modAmoundAsCent = modulator.getModAmountAsCent ();
                 if (modAmoundAsCent.isPresent ())
@@ -797,7 +949,7 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
     private static int parsePitchbend (final List<TX16WxModulator> modulators)
     {
         for (final TX16WxModulator modulator: modulators)
-            if (modulator.isSource ("Pitchbend") && modulator.isDestination ("Pitch", "Pitch (raw)"))
+            if (modulator.isSource ("Pitchbend") && modulator.isDestination (TAG_PITCH, "Pitch (raw)"))
             {
                 final Optional<Integer> modAmoundAsCent = modulator.getModAmountAsCent ();
                 if (modAmoundAsCent.isPresent ())
@@ -824,6 +976,68 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
 
 
     /**
+     * Get the enabled switcher of a group (TX16Wx Professional).
+     *
+     * @param groupElement The XML group element
+     * @return The switcher element or null if the group has none or it is disabled
+     */
+    private static Element getSwitcher (final Element groupElement)
+    {
+        final Element switcherElement = XMLUtils.getChildElementByName (groupElement, TX16WxTag.SWITCHER);
+        if (switcherElement == null || "false".equals (switcherElement.getAttribute (TX16WxTag.SWITCHER_ENABLED)))
+            return null;
+        return switcherElement;
+    }
+
+
+    /**
+     * Parse the key-switch of a group from its switcher. Only the 'last' condition is supported
+     * which is a latched key-switch: the group plays if the last key pressed in the key-switch
+     * range (key lo/hi) is the 'last' key. If a range of 'last' keys is set, only its lowest key is
+     * used. All other conditions are ignored.
+     *
+     * @param group The group
+     * @param switcherElement The XML switcher element
+     * @return The MIDI note of the key-switch or -1 if there is none
+     */
+    private int parseKeySwitch (final IGroup group, final Element switcherElement)
+    {
+        final List<String> unsupported = new ArrayList<> ();
+        for (final String attributeName: UNSUPPORTED_SWITCHES)
+            if (switcherElement.hasAttribute (attributeName))
+                unsupported.add (attributeName.substring (3));
+        if (!unsupported.isEmpty ())
+            this.notifier.log ("IDS_TX16WX_UNSUPPORTED_SWITCH", group.getName (), String.join (", ", unsupported));
+
+        final int keyLowLast = getNoteAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_LO_LAST);
+        return keyLowLast >= 0 ? keyLowLast : getNoteAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_LAST);
+    }
+
+
+    /**
+     * Get the key-switch which is active before any key-switch was pressed. It is set in the
+     * switchers of the groups.
+     *
+     * @param programElement The XML program element
+     * @return The MIDI note of the default key-switch or -1 if not set
+     */
+    private static int getDefaultKeySwitch (final Element programElement)
+    {
+        for (final Element groupElement: XMLUtils.getChildElementsByName (programElement, TX16WxTag.GROUP, false))
+        {
+            final Element switcherElement = getSwitcher (groupElement);
+            if (switcherElement != null)
+            {
+                final int defaultKeySwitch = getNoteAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_DEFAULT);
+                if (defaultKeySwitch >= 0)
+                    return defaultKeySwitch;
+            }
+        }
+        return -1;
+    }
+
+
+    /**
      * Get the value of a note element. The value can be either an integer MIDI note or a text like
      * C#5.
      *
@@ -836,10 +1050,44 @@ public class TX16WxDetector extends AbstractDetector<MetadataWithSearchHeightSet
         for (final String attributeName: attributeNames)
         {
             final String attribute = element.getAttribute (attributeName);
-            if (attribute != null)
-                return NoteParser.parseNote (attribute);
+            if (attribute != null && !attribute.isBlank ())
+                return parseNote (attribute.trim ());
         }
         return -1;
+    }
+
+
+    /**
+     * Parse a note which is either an integer MIDI note or a note name with the canonical MIDI
+     * octave (C-1 = 0, C4 = 60, G9 = 127), which is used by TX16Wx independently from the octave
+     * display setting.
+     *
+     * @param value The text of the note
+     * @return The MIDI note or -1 if it is not a valid note
+     */
+    private static int parseNote (final String value)
+    {
+        int note;
+        final Matcher matcher = NOTE_NAME_PATTERN.matcher (value.toUpperCase (Locale.US));
+        if (matcher.matches ())
+        {
+            note = NOTE_OFFSETS[matcher.group (1).charAt (0) - 'A'] + (Integer.parseInt (matcher.group (3)) + 1) * 12;
+            final String accidental = matcher.group (2);
+            if ("#".equals (accidental))
+                note++;
+            else if ("B".equals (accidental))
+                note--;
+        }
+        else
+            try
+            {
+                note = Integer.parseInt (value);
+            }
+            catch (final NumberFormatException _)
+            {
+                return -1;
+            }
+        return note < 0 || note > 127 ? -1 : note;
     }
 
 

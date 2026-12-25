@@ -26,6 +26,7 @@ import de.mossgrabers.convertwithmoss.exception.CombinationNotPossibleException;
 import de.mossgrabers.convertwithmoss.exception.CompressionNotSupportedException;
 import de.mossgrabers.convertwithmoss.exception.ParseException;
 import de.mossgrabers.convertwithmoss.file.wav.BroadcastAudioExtensionChunk;
+import de.mossgrabers.convertwithmoss.file.wav.DataChunk;
 import de.mossgrabers.convertwithmoss.file.wav.FormatChunk;
 import de.mossgrabers.convertwithmoss.file.wav.SampleChunk;
 import de.mossgrabers.convertwithmoss.file.wav.SampleChunk.SampleChunkLoop;
@@ -40,8 +41,10 @@ import de.mossgrabers.tools.ui.Functions;
  */
 public class WavFileSampleData extends AbstractFileSampleData
 {
-    private WaveFile waveFile         = null;
-    private boolean  hasWavSourceFile = true;
+    private static final String IDS_WAV_NO_AUDIO_DATA = "IDS_WAV_NO_AUDIO_DATA";
+
+    private WaveFile            waveFile              = null;
+    private boolean             hasWavSourceFile      = true;
 
 
     /**
@@ -155,7 +158,13 @@ public class WavFileSampleData extends AbstractFileSampleData
         if (this.hasWavSourceFile && !sourceFile.doesRequireRewrite ())
             super.writeSample (outputStream);
         else
+        {
+            // Without the audio data, e.g. of a file which is cut off in front of it, only a broken
+            // file could be written
+            if (sourceFile.getDataChunk () == null)
+                throw new IOException (Functions.getMessage (IDS_WAV_NO_AUDIO_DATA, this.filename));
             sourceFile.write (outputStream);
+        }
     }
 
 
@@ -190,6 +199,9 @@ public class WavFileSampleData extends AbstractFileSampleData
     {
         final WaveFile wavFile = this.getWaveFile ();
         final FormatChunk formatChunk = wavFile.getFormatChunk ();
+        final DataChunk dataChunk = wavFile.getDataChunk ();
+        if (formatChunk == null || dataChunk == null)
+            throw new IOException (Functions.getMessage (IDS_WAV_NO_AUDIO_DATA, this.filename));
         final int numberOfChannels = formatChunk.getNumberOfChannels ();
         if (numberOfChannels > 2)
             throw new IOException (Functions.getMessage ("IDS_NOTIFY_ERR_MONO", Integer.toString (numberOfChannels), this.sampleFile.getAbsolutePath ()));
@@ -199,7 +211,7 @@ public class WavFileSampleData extends AbstractFileSampleData
         try
         {
             if (zone.getStop () <= 0)
-                zone.setStop (wavFile.getDataChunk ().calculateLength (formatChunk));
+                zone.setStop (dataChunk.calculateLength (formatChunk));
         }
         catch (final CompressionNotSupportedException ex)
         {
@@ -213,9 +225,10 @@ public class WavFileSampleData extends AbstractFileSampleData
         // Read the root key and its fine tuning if the format did not provide a root itself.
         // The pitch fraction is relative to the unity note of the chunk, so it must never be
         // combined with - or even overwrite - a root key which the format supplied
-        if (addRootKey && zone.getKeyRoot () == -1)
+        final int unityNote = sampleChunk.getMIDIUnityNote ();
+        if (addRootKey && zone.getKeyRoot () == -1 && unityNote >= 0)
         {
-            zone.setKeyRoot (sampleChunk.getMIDIUnityNote ());
+            zone.setKeyRoot (unityNote);
             if (zone.getTuning () == 0)
                 zone.setTuning (Math.clamp (sampleChunk.getMIDIPitchFractionAsCents () / 100.0, -0.5, 0.5));
         }
@@ -269,11 +282,15 @@ public class WavFileSampleData extends AbstractFileSampleData
         {
             final WaveFile wavFile = this.getWaveFile ();
             final FormatChunk formatChunk = wavFile.getFormatChunk ();
-            this.audioMetadata = new DefaultAudioMetadata (formatChunk.getNumberOfChannels (), formatChunk.getSampleRate (), formatChunk.getSignificantBitsPerSample (), wavFile.getDataChunk ().calculateLength (formatChunk));
+            final DataChunk dataChunk = wavFile.getDataChunk ();
+            if (formatChunk == null || dataChunk == null)
+                throw new IOException (Functions.getMessage (IDS_WAV_NO_AUDIO_DATA, this.filename));
+            this.audioMetadata = new DefaultAudioMetadata (formatChunk.getNumberOfChannels (), formatChunk.getSampleRate (), formatChunk.getSignificantBitsPerSample (), dataChunk.calculateLength (formatChunk));
         }
         catch (final IOException | CompressionNotSupportedException _)
         {
-            // Fall back to javax.sound for compressed WAV files
+            // Fall back to javax.sound for compressed WAV files and for ones whose chunks the RIFF
+            // parser could not read
             super.createAudioMetadata ();
         }
     }

@@ -31,6 +31,7 @@ import de.mossgrabers.convertwithmoss.file.AudioFileUtils;
 import de.mossgrabers.convertwithmoss.file.riff.CommonRiffChunkId;
 import de.mossgrabers.convertwithmoss.file.wav.WaveFile;
 import de.mossgrabers.convertwithmoss.file.wav.WaveRiffChunkId;
+import de.mossgrabers.convertwithmoss.format.TagDetector;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkMultiFile.TonverkKeyZone;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkMultiFile.TonverkSampleSlot;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkMultiFile.TonverkVelocityLayer;
@@ -102,6 +103,17 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
         final boolean resample = this.settingsConfiguration.resampleTo2448 ();
         final boolean drum = this.isDrumOutput (multisampleSource);
 
+        // The display of the Tonverk shows only the start of a long preset name, a category tag
+        // like 'PAD' in front of it can be removed since it was already used for the category
+        if (this.settingsConfiguration.removeCategoryTag ())
+            multisampleSource.setName (TagDetector.removeCategoryPrefix (multisampleSource.getName ()));
+
+        // Number the presets like the factory presets (e.g. '051 VHS PAD'), which keeps the
+        // presets of a library together in the flat preset folder
+        final int presetNumber = this.settingsConfiguration.nextPresetNumber ();
+        if (presetNumber >= 0)
+            multisampleSource.setName (String.format ("%03d %s", Integer.valueOf (presetNumber), multisampleSource.getName ()));
+
         // Mirror the device's SD-card layout: the flat preset goes into 'User/Presets', the samples
         // into 'User/Multi-sampled Instruments/<preset>'. Both sub-trees accumulate across presets
         // when a whole library is converted.
@@ -139,8 +151,8 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
 
         // The preset must be created after the samples were written since trimming updates the
         // zone/loop positions
-        final TonverkPresetFile preset = drum ? this.buildDrumPreset (multisampleSource, presetName) : buildMultiPreset (multisampleSource);
-        applyMetadata (preset, multisampleSource);
+        final TonverkPresetFile preset = drum ? this.buildDrumPreset (multisampleSource, presetName) : buildMultiPreset (multisampleSource, this.getSampleFileEnding ());
+        applyMetadata (preset, multisampleSource, drum);
 
         // The Tonverk only resolves a preset's samples through an absolute '/mnt/sdcard/...' path
         // a bare file name (as used by the elmulti format) is not found
@@ -212,7 +224,7 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
     }
 
 
-    private static TonverkPresetFile buildMultiPreset (final IMultisampleSource multisampleSource) throws IOException
+    private static TonverkPresetFile buildMultiPreset (final IMultisampleSource multisampleSource, final String fileEnding) throws IOException
     {
         final TonverkPresetFile preset = loadTemplate (MULTI_TEMPLATE);
         preset.machine = Machine.MULTI;
@@ -228,7 +240,7 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
         }
 
         // Re-use the elmulti mapping builder: the key-zone structure is identical
-        final TonverkMultiFile mapping = TonverkMultiCreator.createPreset (multisampleSource);
+        final TonverkMultiFile mapping = TonverkMultiCreator.createPreset (multisampleSource, fileEnding);
         preset.mappingSlotName = mapping.name;
         preset.keyZones.clear ();
         preset.keyZones.addAll (mapping.keyZones);
@@ -267,13 +279,13 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
             applyGainAndPanning (preset, zone.getGain (), zone.getPanning (), voicePrefix);
 
             final int key = Math.clamp (mapped ? zone.getKeyRoot () : padKey++, 0, 127);
-            preset.keyZones.add (createDrumKeyZone (zone, key));
+            preset.keyZones.add (createDrumKeyZone (zone, key, this.getSampleFileEnding ()));
         }
         return preset;
     }
 
 
-    private static TonverkKeyZone createDrumKeyZone (final ISampleZone zone, final int key)
+    private static TonverkKeyZone createDrumKeyZone (final ISampleZone zone, final int key, final String fileEnding)
     {
         final TonverkKeyZone keyZone = new TonverkKeyZone ();
         keyZone.pitch = key;
@@ -284,7 +296,7 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
         keyZone.velocityLayers.add (velocityLayer);
 
         final TonverkSampleSlot sampleSlot = new TonverkSampleSlot ();
-        sampleSlot.sample = SafeFileNames.create (zone.getName ()) + ".wav";
+        sampleSlot.sample = SafeFileNames.create (zone.getName ()) + fileEnding;
         // A one-shot ignores a note-off and always plays the sample to its end which is the loop
         // mode 'Off'. It has priority over a loop since the Tonverk can only store one of both.
         if (TonverkMultiCreator.hasLoop (zone) && !zone.isOneShot ())
@@ -361,18 +373,15 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
     }
 
 
-    private static void applyMetadata (final TonverkPresetFile preset, final IMultisampleSource multisampleSource)
+    private static void applyMetadata (final TonverkPresetFile preset, final IMultisampleSource multisampleSource, final boolean drum)
     {
+        // The device only knows its two main categories and its own tags, the category and the
+        // keywords of the source (e.g. 'Bell', 'analog') are therefore mapped onto them
         final IMetadata metadata = multisampleSource.getMetadata ();
         final String category = metadata.getCategory ();
-        preset.category = category == null ? "" : category;
-
+        preset.category = TonverkTags.getCategory (category, drum);
         preset.tags.clear ();
-        final String [] keywords = metadata.getKeywords ();
-        if (keywords != null)
-            for (final String keyword: keywords)
-                if (keyword != null && !keyword.isBlank ())
-                    preset.tags.add (keyword);
+        preset.tags.addAll (TonverkTags.getTags (category, metadata.getKeywords ()));
     }
 
 
@@ -429,6 +438,8 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
         {
             trimStartToEnd (wavFile, zone);
             TonverkMultiCreator.clampLoops (zone);
+            TonverkMultiCreator.fitLoopCrossfades (zone, this.notifier);
+            TonverkMultiCreator.addFrameBehindLoop (wavFile, zone);
         }
 
         if (this.settingsConfiguration.isUpdateBroadcastAudioChunk ())
@@ -441,7 +452,7 @@ public class TonverkPresetCreator extends AbstractWavCreator<TonverkPresetCreato
         if (this.settingsConfiguration.isRemoveJunkChunks ())
             wavFile.removeChunks (CommonRiffChunkId.JUNK_ID, CommonRiffChunkId.JUNK2_ID, WaveRiffChunkId.FILLER_ID, WaveRiffChunkId.MD5_ID);
 
-        wavFile.write (outputStream);
+        this.writeSampleFile (multisampleSource, zone, wavFile, outputStream);
     }
 
 

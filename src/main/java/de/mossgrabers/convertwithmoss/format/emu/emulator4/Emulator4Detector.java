@@ -15,18 +15,24 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import de.mossgrabers.convertwithmoss.core.IInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.INotifier;
+import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.detector.AbstractDetector;
+import de.mossgrabers.convertwithmoss.core.detector.DefaultInstrumentSource;
+import de.mossgrabers.convertwithmoss.core.detector.DefaultPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
@@ -39,6 +45,7 @@ import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleLoo
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.core.model.implementation.InMemorySampleData;
 import de.mossgrabers.convertwithmoss.core.settings.MetadataSettingsUI;
+import de.mossgrabers.convertwithmoss.format.emu.EmuLfoModulation;
 import de.mossgrabers.tools.FileUtils;
 
 
@@ -48,13 +55,15 @@ import de.mossgrabers.tools.FileUtils;
  * banks. A bank contains up to 1000 presets and 1000 samples; every preset becomes one multi-sample
  * source. A preset is a list of voices, each of which maps a set of zones (key/velocity ranges
  * referencing a sample) and carries the tuning, volume, filter and envelope settings for them;
- * every voice becomes one group. The format was reverse-engineered by the mpc2emu project, see
- * documentation/design/E4B_FORMAT.md.
+ * every voice becomes one group. As a performance, the multimap of a bank is read: every MIDI
+ * channel which plays a preset becomes one instrument. The format was reverse-engineered by the
+ * mpc2emu project, see documentation/design/E4B_FORMAT.md.
  *
  * @author Jürgen Moßgraber
  */
 public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
 {
+    private static final String  IDS_E4B_NOT_A_BANK  = "IDS_E4B_NOT_A_BANK";
     private static final Pattern NOTE_SUFFIX_PATTERN = Pattern.compile ("_([A-G]#?)(-?\\d+)$");
 
     /** How many banks the last image read held, which decides whether it is reported as empty. */
@@ -70,8 +79,18 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
         int                rootKey;
         double             tuning;
         boolean            hasLoop;
+        boolean            loopInRelease;
         int                loopStart;
         int                loopEnd;
+    }
+
+
+    /** Holds the chunks of a bank which are needed to create the sources. */
+    private static class BankChunks
+    {
+        final List<byte []>        presetChunks   = new ArrayList<> ();
+        final Map<Integer, Sample> samplesByIndex = new HashMap<> ();
+        byte []                    multimap       = null;
     }
 
 
@@ -103,12 +122,63 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
             {
                 // Images of other formats are silently ignored, they belong to other detectors
                 if (sourceFile.getName ().toLowerCase (Locale.US).endsWith (".e4b"))
-                    this.notifier.logError ("IDS_E4B_NOT_A_BANK", sourceFile.getName ());
+                    this.notifier.logError (IDS_E4B_NOT_A_BANK, sourceFile.getName ());
                 return Collections.emptyList ();
             }
 
             final byte [] data = Files.readAllBytes (sourceFile.toPath ());
             return this.parseBank (sourceFile, FileUtils.getNameWithoutType (sourceFile), data);
+        }
+        catch (final IOException ex)
+        {
+            this.notifier.logError ("IDS_NOTIFY_ERR_LOAD_FILE", ex);
+            return Collections.emptyList ();
+        }
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformances ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public List<IPerformanceSource> readPerformanceFile (final File sourceFile)
+    {
+        if (this.waitForDelivery ())
+            return Collections.emptyList ();
+
+        try
+        {
+            final List<IPerformanceSource> results = new ArrayList<> ();
+            final byte [] magic = readMagic (sourceFile);
+            if (Emu3DiskImage.isEmu3Image (magic))
+            {
+                // Every bank of the image holds one multimap
+                for (final Emu3DiskImage.ImageFile imageFile: Emu3DiskImage.readFiles (sourceFile))
+                {
+                    final byte [] content = imageFile.getContent ();
+                    if (Emulator4Constants.hasMagic (content, 0, Emulator4Constants.FORM_MAGIC) && Emulator4Constants.hasMagic (content, 8, Emulator4Constants.FORM_TYPE))
+                        this.parsePerformance (sourceFile, imageFile.getName (), content).ifPresent (results::add);
+                }
+                return results;
+            }
+
+            if (!Emulator4Constants.hasMagic (magic, 0, Emulator4Constants.FORM_MAGIC))
+            {
+                // Images of other formats are silently ignored, they belong to other detectors
+                if (sourceFile.getName ().toLowerCase (Locale.US).endsWith (".e4b"))
+                    this.notifier.logError (IDS_E4B_NOT_A_BANK, sourceFile.getName ());
+                return results;
+            }
+
+            final byte [] data = Files.readAllBytes (sourceFile.toPath ());
+            this.parsePerformance (sourceFile, FileUtils.getNameWithoutType (sourceFile), data).ifPresent (results::add);
+            return results;
         }
         catch (final IOException ex)
         {
@@ -207,15 +277,120 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
     {
         if (data.length < 12 || !Emulator4Constants.hasMagic (data, 0, Emulator4Constants.FORM_MAGIC) || !Emulator4Constants.hasMagic (data, 8, Emulator4Constants.FORM_TYPE))
         {
-            this.notifier.logError ("IDS_E4B_NOT_A_BANK", bankName);
+            this.notifier.logError (IDS_E4B_NOT_A_BANK, bankName);
             return Collections.emptyList ();
         }
 
-        // Walk the chunks sequentially instead of trusting the TOC offsets, which is more robust
-        // against third-party files. Note that the FORM size uses the EOS convention (4 less than
-        // standard IFF) and therefore ends inside the trailing EMSt chunk, which is not needed
-        final List<byte []> presetChunks = new ArrayList<> ();
-        final Map<Integer, Sample> samplesByIndex = new HashMap<> ();
+        final BankChunks chunks = this.readChunks (data);
+        final List<IMultisampleSource> results = new ArrayList<> ();
+        for (final byte [] presetChunk: chunks.presetChunks)
+        {
+            final IMultisampleSource multisampleSource = this.parsePreset (sourceFile, bankName, presetChunk, chunks.samplesByIndex);
+            if (multisampleSource != null)
+                results.add (multisampleSource);
+        }
+        if (results.isEmpty ())
+            this.notifier.logError ("IDS_E4B_NO_PRESETS", bankName);
+        else
+            this.notifier.log ("IDS_E4B_READING_BANK", bankName, Integer.toString (results.size ()), Integer.toString (chunks.samplesByIndex.size ()));
+        return results;
+    }
+
+
+    /**
+     * Parse the multimap of a bank and create a performance from it. Every MIDI channel which plays
+     * a preset becomes one instrument with the volume and panning of the channel. EOS assigns
+     * preset 0 with the default settings to all unused channels, therefore a channel with the
+     * default settings which plays a preset that is already played by another channel is skipped.
+     *
+     * @param sourceFile The file which contains the bank (the bank file itself or a disk image)
+     * @param bankName The name of the bank, which becomes the name of the performance
+     * @param data The content of the bank
+     * @return The performance or empty if the bank contains no multimap with assigned presets
+     */
+    private Optional<IPerformanceSource> parsePerformance (final File sourceFile, final String bankName, final byte [] data)
+    {
+        if (data.length < 12 || !Emulator4Constants.hasMagic (data, 0, Emulator4Constants.FORM_MAGIC) || !Emulator4Constants.hasMagic (data, 8, Emulator4Constants.FORM_TYPE))
+        {
+            this.notifier.logError (IDS_E4B_NOT_A_BANK, bankName);
+            return Optional.empty ();
+        }
+
+        final BankChunks chunks = this.readChunks (data);
+        final byte [] multimap = chunks.multimap;
+        if (multimap == null || multimap.length < 2 + Emulator4Constants.E4MA_SIZE)
+        {
+            this.notifier.logError ("IDS_E4B_NO_MULTIMAP", bankName);
+            return Optional.empty ();
+        }
+
+        // The presets are referenced by the index at the start of their chunk
+        final Map<Integer, IMultisampleSource> presetsByIndex = new HashMap<> ();
+        for (final byte [] presetChunk: chunks.presetChunks)
+        {
+            final IMultisampleSource multisampleSource = this.parsePreset (sourceFile, bankName, presetChunk, chunks.samplesByIndex);
+            if (multisampleSource != null)
+                presetsByIndex.put (Integer.valueOf (Emulator4Constants.getU16BE (presetChunk, 0)), multisampleSource);
+        }
+
+        final IPerformanceSource performanceSource = new DefaultPerformanceSource ();
+        performanceSource.setName (bankName);
+        final Set<Integer> assignedPresets = new HashSet<> ();
+        for (int channel = 0; channel < Emulator4Constants.MULTIMAP_CHANNELS; channel++)
+        {
+            final int offset = 2 + channel * Emulator4Constants.MULTIMAP_ENTRY_SIZE;
+            final int preset = (short) Emulator4Constants.getU16BE (multimap, offset);
+            final IMultisampleSource multisampleSource = presetsByIndex.get (Integer.valueOf (preset));
+            if (preset < 0 || multisampleSource == null)
+                continue;
+
+            final int volume = multimap[offset + 2] & 0xFF;
+            final int panning = multimap[offset + 3];
+            final boolean hasDefaultSettings = volume == 127 && panning == 0 && (multimap[offset + 4] & 0xFF) == 0xFF;
+            if (!assignedPresets.add (Integer.valueOf (preset)) && hasDefaultSettings)
+                continue;
+
+            final IInstrumentSource instrumentSource = new DefaultInstrumentSource (multisampleSource, channel);
+            instrumentSource.setGain (toGain (volume));
+            instrumentSource.setPanning (Math.clamp (panning / 64.0, -1.0, 1.0));
+            performanceSource.addInstrument (instrumentSource);
+        }
+
+        if (performanceSource.getInstruments ().isEmpty ())
+        {
+            this.notifier.logError ("IDS_E4B_NO_MULTIMAP", bankName);
+            return Optional.empty ();
+        }
+        this.notifier.log ("IDS_E4B_READING_MULTIMAP", bankName, Integer.toString (performanceSource.getInstruments ().size ()));
+        return Optional.of (performanceSource);
+    }
+
+
+    /**
+     * Convert the volume of a multimap channel to a gain. The volume curve of the channel is not
+     * known, the MIDI volume curve of 40 * log10 (volume / 127) dB is assumed (as when writing).
+     *
+     * @param volume The volume in the range of 0 to 127
+     * @return The gain in dB, a volume of 0 is limited to the gain of a volume of 1
+     */
+    private static double toGain (final int volume)
+    {
+        return 40.0 * Math.log10 (Math.max (volume, 1) / 127.0);
+    }
+
+
+    /**
+     * Collect the preset, sample and multimap chunks of a bank. The chunks are walked sequentially
+     * instead of trusting the TOC offsets, which is more robust against third-party files. Note
+     * that the FORM size uses the EOS convention (4 less than standard IFF) and therefore ends
+     * inside the trailing EMSt chunk, which is not needed.
+     *
+     * @param data The content of the bank
+     * @return The chunks
+     */
+    private BankChunks readChunks (final byte [] data)
+    {
+        final BankChunks chunks = new BankChunks ();
         final Set<String> usedNames = new HashSet<> ();
         int position = 12;
         while (position + 8 <= data.length)
@@ -228,26 +403,19 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
             {
                 final byte [] body = new byte [(int) size];
                 System.arraycopy (data, position + 8, body, 0, (int) size);
-                presetChunks.add (body);
+                chunks.presetChunks.add (body);
             }
             else if (Emulator4Constants.hasMagic (data, position, Emulator4Constants.SAMPLE_TAG))
-                this.parseSample (data, position + 8, (int) size, samplesByIndex, usedNames);
-            // TOC1, E4Ma and EMSt chunks are ignored
+                this.parseSample (data, position + 8, (int) size, chunks.samplesByIndex, usedNames);
+            else if (Emulator4Constants.hasMagic (data, position, Emulator4Constants.E4MA_TAG))
+            {
+                chunks.multimap = new byte [(int) size];
+                System.arraycopy (data, position + 8, chunks.multimap, 0, (int) size);
+            }
+            // TOC1 and EMSt chunks are ignored
             position = (int) (end + (size % 2 == 0 ? 0 : 1));
         }
-
-        final List<IMultisampleSource> results = new ArrayList<> ();
-        for (final byte [] presetChunk: presetChunks)
-        {
-            final IMultisampleSource multisampleSource = this.parsePreset (sourceFile, bankName, presetChunk, samplesByIndex);
-            if (multisampleSource != null)
-                results.add (multisampleSource);
-        }
-        if (results.isEmpty ())
-            this.notifier.logError ("IDS_E4B_NO_PRESETS", bankName);
-        else
-            this.notifier.log ("IDS_E4B_READING_BANK", bankName, Integer.toString (results.size ()), Integer.toString (samplesByIndex.size ()));
-        return results;
+        return chunks;
     }
 
 
@@ -341,6 +509,7 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
             // for 261 of 300 loops of the 'Analogia' CD-ROM (see the Emulator III detector)
             sample.loopEnd = Math.min ((int) (loopEndOffset - Emulator4Constants.SAMPLE_STRUCT_SIZE) / 2, numFrames - 1);
             sample.hasLoop = sample.loopStart >= 0 && sample.loopStart < numFrames && sample.loopEnd > sample.loopStart;
+            sample.loopInRelease = (options & Emulator4Constants.OPTION_LOOP_IN_RELEASE) > 0;
         }
 
         samplesByIndex.put (Integer.valueOf (sampleIndex), sample);
@@ -499,6 +668,8 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
         double filterEnvelopeDepth = 0;
         double filterKeyTracking = 0;
         double filterVelocity = 0;
+        int bendCents = 0;
+        double pitchEnvelopeDepth = 0;
         for (int slot = 0; slot < Emulator4Constants.NUM_MOD_CORDS; slot++)
         {
             final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
@@ -514,16 +685,39 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
                 filterEnvelopeDepth = Math.clamp (amount / 127.0, -1, 1);
             else if (destination == Emulator4Constants.MOD_DEST_CUTOFF && source == Emulator4Constants.MOD_SOURCE_KEY)
                 filterKeyTracking = Math.clamp (amount / 127.0 * Emulator4Constants.FULL_KEY_TRACKING, 0, 1);
+            else if (destination == Emulator4Constants.MOD_DEST_CUTOFF && source == Emulator4Constants.MOD_SOURCE_KEY_CENTER)
+                filterKeyTracking = Math.clamp (amount / 127.0 * 2 * Emulator4Constants.FULL_KEY_TRACKING, 0, 1);
             // The velocity opens the filter with a positive amount, like the velocity cord of the
             // amplifier makes a note louder
             else if (destination == Emulator4Constants.MOD_DEST_CUTOFF && source >= Emulator4Constants.MOD_SOURCE_VELOCITY_FIRST && source <= Emulator4Constants.MOD_SOURCE_VELOCITY_LAST)
                 filterVelocity = Math.clamp (amount / 127.0, -1, 1);
+            // The pitch wheel bends up and down by the same range, a voice without this cord does
+            // not bend at all. The range is rounded to semi-tones, e.g. the amount 8 of the factory
+            // cord set is 2.02 semi-tones and stands for 2
+            else if (destination == Emulator4Constants.MOD_DEST_PITCH && source == Emulator4Constants.MOD_SOURCE_PITCH_WHEEL)
+                bendCents = (int) Math.round (Math.abs (amount) / 127.0 * Emulator4Constants.FULL_PITCH_CENTS / 100.0) * 100;
+            // The auxiliary envelope into the pitch is the pitch envelope; the subtracting variant
+            // of the source lowers the pitch
+            else if (destination == Emulator4Constants.MOD_DEST_PITCH && source >= Emulator4Constants.MOD_SOURCE_AUX_ENV_FIRST && source <= Emulator4Constants.MOD_SOURCE_AUX_ENV_LAST)
+            {
+                final int signedAmount = source == Emulator4Constants.MOD_SOURCE_AUX_ENV_LAST ? -amount : amount;
+                pitchEnvelopeDepth = Math.clamp (signedAmount / 127.0 * Emulator4Constants.FULL_PITCH_CENTS / IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1);
+            }
         }
 
         final int pztOffset = offset + Emulator4Constants.VOICE_PZT_OFFSET;
         final IEnvelope amplitudeEnvelope = parseEnvelope (body, pztOffset + Emulator4Constants.PZT_AMPLITUDE_ENVELOPE);
+        final IEnvelope pitchEnvelope = pitchEnvelopeDepth == 0 ? null : parseEnvelope (body, pztOffset + Emulator4Constants.PZT_AUX_ENVELOPE);
 
         final IFilter filter = createFilter (body, offset, pztOffset, filterEnvelopeDepth, filterKeyTracking, filterVelocity);
+
+        // The two LFOs of the voice and the cords which route them
+        final List<EmuLfoModulation.Cord> cords = readCords (body, modOffset);
+        final ILfo [] lfos =
+        {
+            readLfo (body, pztOffset + Emulator4Constants.PZT_LFO1),
+            readLfo (body, pztOffset + Emulator4Constants.PZT_LFO2)
+        };
 
         for (int zoneIndex = 0; zoneIndex < numZones; zoneIndex++)
         {
@@ -580,13 +774,23 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
                 loop.setType (LoopType.FORWARDS);
                 loop.setStart (sample.loopStart);
                 loop.setEnd (sample.loopEnd);
+                loop.setLoopUntilRelease (!sample.loopInRelease);
                 zone.getLoops ().add (loop);
             }
 
             zone.getAmplitudeEnvelopeModulator ().setSource (amplitudeEnvelope);
             zone.getAmplitudeVelocityModulator ().setDepth (velocityToAmplitude);
+            zone.setBendUp (bendCents);
+            zone.setBendDown (-bendCents);
+            if (pitchEnvelope != null)
+            {
+                final IEnvelopeModulator pitchModulator = zone.getPitchEnvelopeModulator ();
+                pitchModulator.setDepth (pitchEnvelopeDepth);
+                pitchModulator.setSource (pitchEnvelope);
+            }
             if (filter != null)
                 zone.setFilter (filter);
+            EmuLfoModulation.applyLfos (zone, cords, lfos);
 
             group.addSampleZone (zone);
         }
@@ -684,6 +888,43 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
 
 
     /**
+     * Read the modulation cord table of a voice.
+     *
+     * @param body The content of the preset chunk
+     * @param modOffset The offset of the modulation cord table
+     * @return The cords in their order, the amounts in the range of -1..1
+     */
+    private static List<EmuLfoModulation.Cord> readCords (final byte [] body, final int modOffset)
+    {
+        final List<EmuLfoModulation.Cord> cords = new ArrayList<> ();
+        for (int slot = 0; slot < Emulator4Constants.NUM_MOD_CORDS; slot++)
+        {
+            final int cordOffset = modOffset + slot * Emulator4Constants.MOD_CORD_SIZE;
+            final int source = body[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] & 0xFF;
+            final int destination = body[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] & 0xFF;
+            cords.add (new EmuLfoModulation.Cord (source, destination, body[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] / 127.0));
+        }
+        return cords;
+    }
+
+
+    /**
+     * Read one of the two LFOs of a voice: rate, wave shape, delay, variation and the free run
+     * flag.
+     *
+     * @param body The content of the preset chunk
+     * @param offset The offset of the LFO
+     * @return The LFO
+     */
+    private static ILfo readLfo (final byte [] body, final int offset)
+    {
+        final double rate = EmuLfoModulation.eosValueToRate (body[offset + Emulator4Constants.LFO_RATE] & 0xFF);
+        final double delay = EmuLfoModulation.eosValueToDelay (body[offset + Emulator4Constants.LFO_DELAY] & 0xFF);
+        return EmuLfoModulation.createLfo (body[offset + Emulator4Constants.LFO_SHAPE] & 0xFF, rate, delay, body[offset + Emulator4Constants.LFO_FREE_RUN] == 0);
+    }
+
+
+    /**
      * Parse one of the envelopes of the primary zone table. An EOS envelope has 6 rate/level stages
      * - attack 1, attack 2, decay 1, decay 2, release 1 and release 2 - while the model has one
      * attack, hold, decay and release stage, so the pairs are added up. A decay 1 stage which stays
@@ -766,7 +1007,7 @@ public class Emulator4Detector extends AbstractDetector<MetadataSettingsUI>
             if ((body[cordOffset + Emulator4Constants.MOD_CORD_DESTINATION] & 0xFF) != Emulator4Constants.MOD_DEST_CUTOFF || body[cordOffset + Emulator4Constants.MOD_CORD_AMOUNT] == 0)
                 continue;
             final int source = body[cordOffset + Emulator4Constants.MOD_CORD_SOURCE] & 0xFF;
-            if (source != Emulator4Constants.MOD_SOURCE_FILTER_ENVELOPE && source != Emulator4Constants.MOD_SOURCE_KEY)
+            if (source != Emulator4Constants.MOD_SOURCE_FILTER_ENVELOPE && source != Emulator4Constants.MOD_SOURCE_KEY && source != Emulator4Constants.MOD_SOURCE_KEY_CENTER)
                 return true;
         }
         return false;

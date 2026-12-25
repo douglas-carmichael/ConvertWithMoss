@@ -11,11 +11,14 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,6 +36,7 @@ import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
@@ -69,12 +73,15 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
         LOOP_TYPE_MAP.put ("alternate", LoopType.ALTERNATING);
     }
 
-    private Map<String, String> globalAttributes = Collections.emptyMap ();
-    private Map<String, String> masterAttributes = Collections.emptyMap ();
-    private Map<String, String> groupAttributes  = Collections.emptyMap ();
-    private Map<String, String> regionAttributes = Collections.emptyMap ();
-    private final Set<String>   processedOpcodes = new HashSet<> ();
-    private final Set<String>   allOpcodes       = new HashSet<> ();
+    private Map<String, String>             globalAttributes = Collections.emptyMap ();
+    private Map<String, String>             masterAttributes = Collections.emptyMap ();
+    private Map<String, String>             groupAttributes  = Collections.emptyMap ();
+    private Map<String, String>             regionAttributes = Collections.emptyMap ();
+    private final Set<String>               processedOpcodes = new HashSet<> ();
+    private final Set<String>               allOpcodes       = new HashSet<> ();
+    private final Map<ISampleZone, Integer> zoneKeySwitches  = new IdentityHashMap<> ();
+    private final Map<Integer, String>      keySwitchLabels  = new TreeMap<> ();
+    private int                             defaultKeySwitch = -1;
 
 
     /**
@@ -187,6 +194,9 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
         this.regionAttributes = Collections.emptyMap ();
         this.processedOpcodes.clear ();
         this.allOpcodes.clear ();
+        this.zoneKeySwitches.clear ();
+        this.keySwitchLabels.clear ();
+        this.defaultKeySwitch = -1;
     }
 
 
@@ -220,6 +230,10 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
         final int polyphony = this.getIntegerValue (SfzOpcode.POLYPHONY);
         if (polyphony > 0)
             multisampleSource.setPolyphony (polyphony);
+
+        multisampleSource.setDefaultKeySwitch (this.defaultKeySwitch);
+        for (final Map.Entry<Integer, String> label: this.keySwitchLabels.entrySet ())
+            multisampleSource.setKeySwitchName (label.getKey ().intValue (), label.getValue ());
 
         if (this.settingsConfiguration.logUnsupportedOpcodes ())
             this.printUnsupportedOpcodes (this.diffOpcodes ());
@@ -305,6 +319,7 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
                         final ISampleZone sampleZone = this.createSampleZone (sampleFile);
                         this.parseRegion (sampleZone);
                         this.readMissingValues (sampleZone);
+                        this.parseKeySwitch (sampleZone);
                         group.addSampleZone (sampleZone);
                     }
                     catch (final FileNotFoundException ex)
@@ -327,16 +342,93 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
         if (!group.getSampleZones ().isEmpty ())
             groups.add (group);
 
-        // Fix empty names
-        for (int i = 0; i < groups.size (); i++)
+        final List<IGroup> keySwitchGroups = this.splitByKeySwitch (groups);
+
+        // Fix empty names, use the name of the key-switch if available
+        for (int i = 0; i < keySwitchGroups.size (); i++)
         {
-            group = groups.get (i);
+            group = keySwitchGroups.get (i);
             final String name = group.getName ();
             if (name == null || name.isBlank ())
-                group.setName ("Group " + (i + 1));
+            {
+                final String label = this.keySwitchLabels.get (Integer.valueOf (group.getKeySwitch ()));
+                group.setName (label == null ? "Group " + (i + 1) : label);
+            }
         }
 
-        return groups;
+        return keySwitchGroups;
+    }
+
+
+    /**
+     * Read the key-switch of a region and the default key-switch. A region plays only if the last
+     * played key-switch is its key-switch. Regions without a key-switch always play.
+     *
+     * @param sampleZone The zone which was created from the region
+     */
+    private void parseKeySwitch (final ISampleZone sampleZone)
+    {
+        // The range of the key-switches is not needed but mark it as processed
+        this.getKeyValue (SfzOpcode.SW_LO_KEY);
+        this.getKeyValue (SfzOpcode.SW_HI_KEY);
+
+        final int defaultSwitch = this.getKeyValue (SfzOpcode.SW_DEFAULT);
+        if (defaultSwitch >= 0)
+            this.defaultKeySwitch = defaultSwitch;
+
+        // A range of key-switches (sw_lolast to sw_hilast) is not supported, only the lowest one
+        // is used
+        int keySwitch = this.getKeyValue (SfzOpcode.SW_LAST);
+        if (keySwitch < 0)
+            keySwitch = this.getKeyValue (SfzOpcode.SW_LO_LAST);
+        this.getKeyValue (SfzOpcode.SW_HI_LAST);
+        if (keySwitch < 0)
+            return;
+
+        final Integer keySwitchValue = Integer.valueOf (keySwitch);
+        this.zoneKeySwitches.put (sampleZone, keySwitchValue);
+        final Optional<String> label = this.getAttribute (SfzOpcode.SW_LABEL);
+        if (label.isPresent () && !label.get ().isBlank ())
+            this.keySwitchLabels.putIfAbsent (keySwitchValue, label.get ().trim ());
+    }
+
+
+    /**
+     * The key-switch can be set on each region but is stored on the group. Groups which contain
+     * regions with different key-switches are split into one group for each key-switch.
+     *
+     * @param groups The groups to split
+     * @return The groups with one key-switch each
+     */
+    private List<IGroup> splitByKeySwitch (final List<IGroup> groups)
+    {
+        final List<IGroup> result = new ArrayList<> ();
+        for (final IGroup group: groups)
+        {
+            final Map<Integer, List<ISampleZone>> zonesByKeySwitch = new LinkedHashMap<> ();
+            for (final ISampleZone zone: group.getSampleZones ())
+                zonesByKeySwitch.computeIfAbsent (this.zoneKeySwitches.getOrDefault (zone, Integer.valueOf (-1)), _ -> new ArrayList<> ()).add (zone);
+
+            boolean isFirst = true;
+            for (final Map.Entry<Integer, List<ISampleZone>> entry: zonesByKeySwitch.entrySet ())
+            {
+                final int keySwitch = entry.getKey ().intValue ();
+                IGroup keySwitchGroup = group;
+                if (!isFirst)
+                {
+                    keySwitchGroup = new DefaultGroup ();
+                    keySwitchGroup.copyAttributes (group);
+                    final String name = group.getName ();
+                    final String label = this.keySwitchLabels.getOrDefault (entry.getKey (), "Keyswitch " + keySwitch);
+                    keySwitchGroup.setName (name == null || name.isBlank () ? "" : name + " - " + label);
+                }
+                keySwitchGroup.setSampleZones (entry.getValue ());
+                keySwitchGroup.setKeySwitch (keySwitch);
+                result.add (keySwitchGroup);
+                isFirst = false;
+            }
+        }
+        return result;
     }
 
 
@@ -480,7 +572,7 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
             tune = this.getDoubleValue (SfzOpcode.PITCH, 0);
         // The transposition in whole semitones adds to the fine tuning in cents
         tune += this.getIntegerValue (SfzOpcode.TRANSPOSE, 0) * 100.0;
-        sampleMetadata.setTuning (Math.clamp (tune, -3600, 3600) / 100.0);
+        sampleMetadata.setTuning (Math.clamp (tune, -12700, 12700) / 100.0);
 
         final double pitchKeytrack = this.getDoubleValue (SfzOpcode.PITCH_KEYTRACK, 100);
         sampleMetadata.setKeyTracking (Math.clamp (pitchKeytrack, 0, 100) / 100.0);
@@ -515,15 +607,19 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
 
         // Without a depth there is no modulation, therefore the oscillator is not read at all
         final double lfoDepth = this.getDoubleValue (SfzOpcode.PITCHLFO_DEPTH, 0);
-        if (lfoDepth != 0)
+        final double lfoWheelDepth = this.getModWheelValue (SfzOpcode.PITCHLFO_DEPTH_CC1, SfzOpcode.PITCHLFO_DEPTH_ONCC1);
+        if (lfoDepth != 0 || lfoWheelDepth != 0)
         {
             // The depth is given in cent, the depth of the model covers
             // IEnvelope#MAX_ENVELOPE_DEPTH cent
             final ILfoModulator pitchLfoModulator = sampleMetadata.getPitchLfoModulator ();
             pitchLfoModulator.setDepth (lfoDepth / IEnvelope.MAX_ENVELOPE_DEPTH);
+            pitchLfoModulator.getDepthModWheelModulator ().setDepth (lfoWheelDepth / IEnvelope.MAX_ENVELOPE_DEPTH);
 
             final ILfo pitchLfo = pitchLfoModulator.getSource ();
             pitchLfo.setRate (this.getDoubleValue (SfzOpcode.PITCHLFO_FREQ, -1));
+            // The LFOs of SFZ 1 use a sine wave
+            pitchLfo.setWaveform (LfoWaveform.SINE);
             pitchLfo.setDelay (this.getDoubleValue (SfzOpcode.PITCHLFO_DELAY, -1));
             pitchLfo.setFadeIn (this.getDoubleValue (SfzOpcode.PITCHLFO_FADE, -1));
         }
@@ -602,15 +698,19 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
 
         // Filter cutoff LFO modulation
         final double lfoDepth = this.getDoubleValue (SfzOpcode.FILLFO_DEPTH, 0);
-        if (lfoDepth != 0)
+        final double lfoWheelDepth = this.getModWheelValue (SfzOpcode.FILLFO_DEPTH_CC1, SfzOpcode.FILLFO_DEPTH_ONCC1);
+        if (lfoDepth != 0 || lfoWheelDepth != 0)
         {
             // The depth is given in cent, the depth of the model covers
             // IEnvelope#MAX_ENVELOPE_DEPTH cent
             final ILfoModulator cutoffLfoModulator = filter.getCutoffLfoModulator ();
             cutoffLfoModulator.setDepth (lfoDepth / IEnvelope.MAX_ENVELOPE_DEPTH);
+            cutoffLfoModulator.getDepthModWheelModulator ().setDepth (lfoWheelDepth / IEnvelope.MAX_ENVELOPE_DEPTH);
 
             final ILfo cutoffLfo = cutoffLfoModulator.getSource ();
             cutoffLfo.setRate (this.getDoubleValue (SfzOpcode.FILLFO_FREQ, -1));
+            // The LFOs of SFZ 1 use a sine wave
+            cutoffLfo.setWaveform (LfoWaveform.SINE);
             cutoffLfo.setDelay (this.getDoubleValue (SfzOpcode.FILLFO_DELAY, -1));
             cutoffLfo.setFadeIn (this.getDoubleValue (SfzOpcode.FILLFO_FADE, -1));
         }
@@ -755,17 +855,37 @@ public class SfzDetector extends AbstractDetector<SfzDetectorUI>
 
         // Without a depth there is no modulation, therefore the oscillator is not read at all
         final double lfoDepth = this.getDoubleValue (SfzOpcode.AMPLFO_DEPTH, 0);
-        if (lfoDepth != 0)
+        final double lfoWheelDepth = this.getModWheelValue (SfzOpcode.AMPLFO_DEPTH_CC1, SfzOpcode.AMPLFO_DEPTH_ONCC1);
+        if (lfoDepth != 0 || lfoWheelDepth != 0)
         {
             final ILfoModulator amplitudeLfoModulator = sampleZone.getAmplitudeLfoModulator ();
             // Input is in the range of [-10..10] dB
             amplitudeLfoModulator.setDepth (lfoDepth / ILfoModulator.MAX_VOLUME_DEPTH);
+            amplitudeLfoModulator.getDepthModWheelModulator ().setDepth (lfoWheelDepth / ILfoModulator.MAX_VOLUME_DEPTH);
 
             final ILfo amplitudeLfo = amplitudeLfoModulator.getSource ();
             amplitudeLfo.setRate (this.getDoubleValue (SfzOpcode.AMPLFO_FREQ, -1));
+            // The LFOs of SFZ 1 use a sine wave
+            amplitudeLfo.setWaveform (LfoWaveform.SINE);
             amplitudeLfo.setDelay (this.getDoubleValue (SfzOpcode.AMPLFO_DELAY, -1));
             amplitudeLfo.setFadeIn (this.getDoubleValue (SfzOpcode.AMPLFO_FADE, -1));
         }
+    }
+
+
+    /**
+     * Get the value of an opcode which modulates a parameter with the modulation wheel. The value
+     * of the SFZ v1 opcode is used if present, otherwise the one of the SFZ v2 alias.
+     *
+     * @param opcode The SFZ v1 opcode
+     * @param alias The SFZ v2 alias
+     * @return The value or 0 if not set
+     */
+    private double getModWheelValue (final String opcode, final String alias)
+    {
+        final double value = this.getDoubleValue (opcode, 0);
+        final double aliasValue = this.getDoubleValue (alias, 0);
+        return value == 0 ? aliasValue : value;
     }
 
 

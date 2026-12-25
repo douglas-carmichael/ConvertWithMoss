@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -17,13 +18,16 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import de.mossgrabers.convertwithmoss.core.IInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.INotifier;
+import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractCreator;
 import de.mossgrabers.convertwithmoss.core.creator.DestinationAudioFormat;
 import de.mossgrabers.convertwithmoss.core.model.IAudioMetadata;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
+import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
 import de.mossgrabers.convertwithmoss.core.model.ILfo;
@@ -36,7 +40,6 @@ import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultGroup;
-import de.mossgrabers.convertwithmoss.core.settings.EmptySettingsUI;
 import de.mossgrabers.convertwithmoss.file.AudioFileUtils;
 import de.mossgrabers.convertwithmoss.file.wav.DataChunk;
 import de.mossgrabers.convertwithmoss.file.wav.FormatChunk;
@@ -47,14 +50,23 @@ import de.mossgrabers.tools.ui.Functions;
 
 
 /**
- * Creator for DirectWave programs. A program is always written as a monolithic DWP file, which
- * carries all of its samples as FLAC compressed audio and is therefore self-contained. The file is
- * created from the block structure of a real monolithic DirectWave export, see
+ * Creator for DirectWave programs. By default a program is written as a monolithic DWP file, which
+ * carries all of its samples as FLAC compressed audio and is therefore self-contained.
+ * Alternatively, the samples are written as WAV files into a folder named like the program next to
+ * the DWP file, which is the layout DirectWave uses when the 'Monolithic file' option is disabled.
+ * The file is created from the block structure of a real monolithic DirectWave export, see
  * DIRECTWAVE_DWP_FORMAT.md in the design documentation.
+ *
+ * A performance is written as a DWB bank. Each instrument becomes the program in the slot of its
+ * MIDI channel (slot = channel, as DirectWave assigns them) and the channel plays it with the
+ * volume and panning of the instrument. A bank can only play one program per channel, therefore an
+ * instrument which has no channel (Omni) or whose channel is already used is moved to the next free
+ * channel; instruments for which no channel is left are dropped. Mute, solo and the pitch-bend
+ * range (of the first zone) are set on the channel. The samples of a bank are always embedded.
  *
  * @author Jürgen Moßgraber
  */
-public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
+public class DirectWaveCreator extends AbstractCreator<DirectWaveCreatorUI>
 {
     /** FLAC supports at maximum a resolution of 24 bit. */
     private static final DestinationAudioFormat    EMBEDDED_AUDIO_FORMAT = new DestinationAudioFormat (new int []
@@ -92,7 +104,7 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
      */
     public DirectWaveCreator (final INotifier notifier)
     {
-        super ("FL Studio DirectWave", "DirectWave", notifier, EmptySettingsUI.INSTANCE);
+        super ("FL Studio DirectWave", "DirectWave", notifier, new DirectWaveCreatorUI ());
     }
 
 
@@ -107,9 +119,162 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
         final String name = FileUtils.getNameWithoutType (multiFile);
         renameZonesToConvention (name, multisampleSource);
 
-        Files.write (multiFile.toPath (), createDwpContent (name, multisampleSource));
+        // DirectWave resolves the sample path of a zone from its last two components - the folder
+        // and the file name - next to the DWP file; the drive and the other folders are ignored.
+        // The samples are therefore written into a folder named like the program.
+        final boolean isMonolithic = this.settingsConfiguration.isMonolithic ();
+        if (!isMonolithic)
+        {
+            final File sampleFolder = new File (destinationFolder, name);
+            safeCreateDirectory (sampleFolder);
+            this.writeSamples (sampleFolder, multisampleSource);
+        }
+
+        Files.write (multiFile.toPath (), createDwpContent (name, "D:\\" + name + ".dwp", multisampleSource, isMonolithic));
 
         this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformances ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void createPerformance (final File destinationFolder, final IPerformanceSource performanceSource) throws IOException
+    {
+        final List<IInstrumentSource> instruments = performanceSource.getInstruments ();
+        if (instruments.isEmpty ())
+            return;
+
+        final File bankFile = this.createUniqueFilename (destinationFolder, SafeFileNames.create (performanceSource.getName ()), "dwb");
+        this.notifier.log ("IDS_NOTIFY_STORING", bankFile.getAbsolutePath ());
+
+        final IInstrumentSource [] channelInstruments = this.assignChannels (instruments);
+
+        final ByteArrayOutputStream out = new ByteArrayOutputStream ();
+        out.write (DirectWaveTag.TEMPLATE_BANK_HEADER);
+        DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_BANK_SETTINGS, DirectWaveTag.TEMPLATE_BANK_SETTINGS);
+
+        for (int channel = 0; channel < DirectWaveTag.NUMBER_OF_CHANNELS; channel++)
+        {
+            final byte [] channelBlock = DirectWaveTag.TEMPLATE_BANK_CHANNEL.clone ();
+            DirectWaveChunk.writeIntLE (channelBlock, 0, channel);
+            DirectWaveChunk.writeIntLE (channelBlock, DirectWaveTag.CHANNEL_PROGRAM_OFFSET, channel);
+            final IInstrumentSource instrumentSource = channelInstruments[channel];
+            if (instrumentSource != null)
+            {
+                channelBlock[DirectWaveTag.CHANNEL_MUTE_OFFSET] = (byte) (instrumentSource.isMute () ? 1 : 0);
+                channelBlock[DirectWaveTag.CHANNEL_SOLO_OFFSET] = (byte) (instrumentSource.isSolo () ? 1 : 0);
+                DirectWaveChunk.writeFloatLE (channelBlock, DirectWaveTag.CHANNEL_VOLUME_OFFSET, (float) dbToVolume (instrumentSource.getGain ()));
+                DirectWaveChunk.writeFloatLE (channelBlock, DirectWaveTag.CHANNEL_PANNING_OFFSET, (float) Math.clamp (0.5 + instrumentSource.getPanning () / 2.0, 0.0, 1.0));
+                DirectWaveChunk.writeIntLE (channelBlock, DirectWaveTag.CHANNEL_PB_RANGE_OFFSET, getPitchBendRange (instrumentSource.getMultisampleSource ()));
+            }
+            DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_BANK_CHANNEL, channelBlock);
+        }
+
+        for (int slot = 0; slot < DirectWaveBank.NUMBER_OF_PROGRAMS; slot++)
+        {
+            final byte [] dwpContent;
+            final IInstrumentSource instrumentSource = slot < DirectWaveTag.NUMBER_OF_CHANNELS ? channelInstruments[slot] : null;
+            if (instrumentSource == null)
+                dwpContent = createDwpContent (DirectWaveTag.EMPTY_PROGRAM_NAME, "", null, true);
+            else
+            {
+                final IMultisampleSource multisampleSource = instrumentSource.getMultisampleSource ();
+                this.filterRoundRobinZones (multisampleSource);
+                final String name = SafeFileNames.create (multisampleSource.getName ());
+                renameZonesToConvention (name, multisampleSource);
+                dwpContent = createDwpContent (name, "D:\\" + name + ".dwp", multisampleSource, true);
+            }
+
+            // The program block carries the content of the DWP file after its first 48 bytes
+            final byte [] payload = new byte [dwpContent.length - DirectWaveTag.PREAMBLE_SIZE_DELTA];
+            System.arraycopy (dwpContent, DirectWaveTag.PREAMBLE_SIZE_DELTA, payload, 0, payload.length);
+            DirectWaveChunk.writeIntLE (payload, DirectWaveTag.PROGRAM_SLOT_OFFSET, slot);
+            DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_PROGRAM, payload);
+        }
+
+        Files.write (bankFile.toPath (), out.toByteArray ());
+
+        this.progress.notifyDone ();
+    }
+
+
+    /**
+     * Assign the instruments to the MIDI channels of the bank.
+     *
+     * @param instruments The instruments of the performance
+     * @return The instrument for each of the 16 channels, null if the channel is not used
+     */
+    private IInstrumentSource [] assignChannels (final List<IInstrumentSource> instruments)
+    {
+        final IInstrumentSource [] channelInstruments = new IInstrumentSource [DirectWaveTag.NUMBER_OF_CHANNELS];
+        final List<IInstrumentSource> unassigned = new ArrayList<> ();
+        for (final IInstrumentSource instrumentSource: instruments)
+        {
+            final int midiChannel = instrumentSource.getMidiChannel ();
+            if (midiChannel >= 0 && midiChannel < DirectWaveTag.NUMBER_OF_CHANNELS && channelInstruments[midiChannel] == null)
+                channelInstruments[midiChannel] = instrumentSource;
+            else
+                unassigned.add (instrumentSource);
+        }
+
+        int channel = 0;
+        for (final IInstrumentSource instrumentSource: unassigned)
+        {
+            while (channel < DirectWaveTag.NUMBER_OF_CHANNELS && channelInstruments[channel] != null)
+                channel++;
+            final String name = instrumentSource.getMultisampleSource ().getName ();
+            if (channel >= DirectWaveTag.NUMBER_OF_CHANNELS)
+            {
+                this.notifier.logError ("IDS_DWB_INSTRUMENT_DROPPED", name);
+                continue;
+            }
+            channelInstruments[channel] = instrumentSource;
+            final int midiChannel = instrumentSource.getMidiChannel ();
+            if (midiChannel >= 0 && midiChannel < DirectWaveTag.NUMBER_OF_CHANNELS)
+                this.notifier.log ("IDS_DWB_INSTRUMENT_MOVED", name, Integer.toString (midiChannel + 1), Integer.toString (channel + 1));
+        }
+        return channelInstruments;
+    }
+
+
+    /**
+     * Get the pitch-bend range for the channel which plays a multi-sample. A program has no
+     * pitch-bend range of its own, it is a setting of the channel, therefore the range of the first
+     * zone is used.
+     *
+     * @param multisampleSource The multi-sample source
+     * @return The pitch-bend range in cents
+     */
+    private static int getPitchBendRange (final IMultisampleSource multisampleSource)
+    {
+        // Non-empty groups contain at least one zone
+        final List<IGroup> groups = multisampleSource.getNonEmptyGroups (false);
+        if (groups.isEmpty ())
+            return DirectWaveTag.DEFAULT_PB_RANGE;
+        final ISampleZone firstZone = groups.get (0).getSampleZones ().get (0);
+        return Math.clamp (firstZone.getBendUp (), -DirectWaveTag.CHANNEL_PB_RANGE_MAX, DirectWaveTag.CHANNEL_PB_RANGE_MAX);
+    }
+
+
+    /**
+     * Convert a gain to the volume of a bank channel, the inverse of the conversion of the
+     * detector: the default channel volume of 100/127 is 0dB and the curve of the General MIDI
+     * recommendation (40 * log10) is applied.
+     *
+     * @param gain The gain in dB
+     * @return The volume in the range of [0..1]
+     */
+    private static double dbToVolume (final double gain)
+    {
+        return Math.clamp (DirectWaveTag.CHANNEL_DEFAULT_VOLUME * Math.pow (10, gain / 40.0), 0.0, 1.0);
     }
 
 
@@ -117,16 +282,18 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
      * Create the content of the DWP file.
      *
      * @param name The name of the instrument
-     * @param multisampleSource The multi-sample source
+     * @param instrumentPath The path to store in the program
+     * @param multisampleSource The multi-sample source, null to create an empty program
+     * @param isMonolithic True to embed the samples into the DWP file
      * @return The bytes of the DWP file
      * @throws IOException Could not create the content
      */
-    private static byte [] createDwpContent (final String name, final IMultisampleSource multisampleSource) throws IOException
+    private static byte [] createDwpContent (final String name, final String instrumentPath, final IMultisampleSource multisampleSource, final boolean isMonolithic) throws IOException
     {
         final ByteArrayOutputStream out = new ByteArrayOutputStream ();
 
         DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_INSTRUMENT_NAME, name);
-        DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_INSTRUMENT_PATH, "D:\\" + name + ".dwp");
+        DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_INSTRUMENT_PATH, instrumentPath);
         DirectWaveChunk.writeZeroedChunk (out, DirectWaveTag.TAG_SHADOW_NAME, DirectWaveTag.SHADOW_NAME_LENGTH);
         DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_SHADOW_PATH, DirectWaveTag.TEMPLATE_PROGRAM_1);
         DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_METADATA_1, DirectWaveTag.TEMPLATE_PROGRAM_2);
@@ -145,12 +312,13 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
         }
 
         int sampleCount = 0;
-        for (final IGroup group: multisampleSource.getNonEmptyGroups (false))
-            for (final ISampleZone zone: group.getSampleZones ())
-            {
-                DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_SAMPLE_CONTAINER, createSampleContainer (name, zone));
-                sampleCount++;
-            }
+        if (multisampleSource != null)
+            for (final IGroup group: multisampleSource.getNonEmptyGroups (false))
+                for (final ISampleZone zone: group.getSampleZones ())
+                {
+                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_SAMPLE_CONTAINER, createSampleContainer (name, zone, isMonolithic));
+                    sampleCount++;
+                }
 
         DirectWaveChunk.writeZeroedChunk (out, DirectWaveTag.TAG_TERMINATOR, 0);
 
@@ -172,45 +340,89 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
      *
      * @param instrumentName The name of the instrument
      * @param zone The sample zone
+     * @param isMonolithic True to embed the sample into the container
      * @return The bytes of the container
      * @throws IOException Could not create the content
      */
-    private static byte [] createSampleContainer (final String instrumentName, final ISampleZone zone) throws IOException
+    private static byte [] createSampleContainer (final String instrumentName, final ISampleZone zone, final boolean isMonolithic) throws IOException
     {
         final Optional<ISampleData> sampleData = zone.getSampleData ();
         if (sampleData.isEmpty ())
             throw new IOException ("Empty sample data in zone: " + zone.getName ());
         final IAudioMetadata audioMetadata = sampleData.get ().getAudioMetadata ();
         final String sampleName = SafeFileNames.create (zone.getName ());
-        // Round the length up to a full audio block, see EMBEDDED_AUDIO_BLOCK
+        // Round the length of embedded audio up to a full audio block, see EMBEDDED_AUDIO_BLOCK;
+        // WAV files are played with their actual length
         final int blockSize = DirectWaveTag.EMBEDDED_AUDIO_BLOCK;
-        final int frames = (audioMetadata.getNumberOfSamples () + blockSize - 1) / blockSize * blockSize;
+        final int numberOfSamples = audioMetadata.getNumberOfSamples ();
+        final int frames = isMonolithic ? (numberOfSamples + blockSize - 1) / blockSize * blockSize : numberOfSamples;
+
+        final Optional<List<DirectWaveChunk>> chunksOpt = DirectWaveChunk.parseAll (DirectWaveTag.TEMPLATE_CONTAINER, 0);
+        if (chunksOpt.isEmpty ())
+            throw new IOException (Functions.getMessage ("IDS_NOTIFY_ERR_BAD_METADATA_FILE", "DirectWaveTag.TEMPLATE_CONTAINER"));
+
+        // The unused slots of the modulation matrix of the template, the used ones are program
+        // defaults
+        final List<Integer> freeSlots = new ArrayList<> ();
+        int slotIndex = 0;
+        for (final DirectWaveChunk chunk: chunksOpt.get ())
+            if (chunk.getTag () == DirectWaveTag.TAG_MODULATION)
+            {
+                if (DirectWaveChunk.readIntLE (chunk.getPayload (), DirectWaveTag.MODULATION_SOURCE) == 0)
+                    freeSlots.add (Integer.valueOf (slotIndex));
+                slotIndex++;
+            }
 
         // Zone LFO 1 modulates the pitch, Zone LFO 2 the volume; both are routed in the modulation
-        // matrix, which is why an LFO block is only written together with its matrix slot
+        // matrix, which is why an LFO block is only written together with its matrix slot. The
+        // filter cutoff uses one of them, see getLfoIndex
         final ILfo [] lfoSources = new ILfo [2];
-        final List<byte []> modulations = new ArrayList<> ();
+        final Map<Integer, byte []> modulations = new HashMap<> ();
         final ILfoModulator pitchModulator = zone.getPitchLfoModulator ();
         if (isModulating (pitchModulator))
         {
             lfoSources[0] = pitchModulator.getSource ();
             // The depth of the model is relative to MAX_ENVELOPE_DEPTH cent, DirectWave reaches
             // PITCH_MODULATION_RANGE cent at its full strength
-            modulations.add (createModulation (DirectWaveTag.MODULATION_SOURCE_LFO1, DirectWaveTag.MODULATION_TARGET_PITCH, pitchModulator.getDepth () * IEnvelope.MAX_ENVELOPE_DEPTH / DirectWaveTag.PITCH_MODULATION_RANGE));
+            final double factor = IEnvelope.MAX_ENVELOPE_DEPTH / DirectWaveTag.PITCH_MODULATION_RANGE;
+            addModulation (modulations, freeSlots, DirectWaveTag.MODULATION_SOURCE_LFO1, DirectWaveTag.MODULATION_TARGET_PITCH, pitchModulator.getDepth () * factor, getFullDepth (pitchModulator) * factor);
         }
         final ILfoModulator volumeModulator = zone.getAmplitudeLfoModulator ();
         if (isModulating (volumeModulator))
         {
             lfoSources[1] = volumeModulator.getSource ();
-            modulations.add (createModulation (DirectWaveTag.MODULATION_SOURCE_LFO2, DirectWaveTag.MODULATION_TARGET_GAIN, volumeStrength (volumeModulator.getDepth ())));
+            addModulation (modulations, freeSlots, DirectWaveTag.MODULATION_SOURCE_LFO2, DirectWaveTag.MODULATION_TARGET_GAIN, volumeStrength (volumeModulator.getDepth ()), volumeStrength (getFullDepth (volumeModulator)));
         }
+        final Optional<IFilter> filterOpt = zone.getFilter ();
+        if (filterOpt.isPresent () && FILTER_TYPES.containsKey (filterOpt.get ().getType ()))
+        {
+            final ILfoModulator cutoffModulator = filterOpt.get ().getCutoffLfoModulator ();
+            if (isModulating (cutoffModulator))
+            {
+                final int index = getLfoIndex (lfoSources, cutoffModulator.getSource ());
+                if (index >= 0)
+                {
+                    lfoSources[index] = cutoffModulator.getSource ();
+                    // The depth of the model is relative to MAX_ENVELOPE_DEPTH cent, DirectWave
+                    // reaches CUTOFF_MODULATION_RANGE cent at its full strength
+                    final double factor = IEnvelope.MAX_ENVELOPE_DEPTH / DirectWaveTag.CUTOFF_MODULATION_RANGE;
+                    addModulation (modulations, freeSlots, index == 0 ? DirectWaveTag.MODULATION_SOURCE_LFO1 : DirectWaveTag.MODULATION_SOURCE_LFO2, DirectWaveTag.MODULATION_TARGET_FL1, cutoffModulator.getDepth () * factor, getFullDepth (cutoffModulator) * factor);
+                }
+            }
+        }
+
+        // The pitch envelope is Zone Env 1, routed to the pitch like the LFOs
+        final IEnvelopeModulator pitchEnvelopeModulator = zone.getPitchEnvelopeModulator ();
+        final double pitchEnvelopeStrength = Math.clamp (pitchEnvelopeModulator.getDepth () * IEnvelope.MAX_ENVELOPE_DEPTH / DirectWaveTag.PITCH_MODULATION_RANGE, -1, 1);
+        final boolean hasPitchEnvelope = Math.abs (pitchEnvelopeStrength) >= 0.0001 && pitchEnvelopeModulator.getSource () != null;
+        if (hasPitchEnvelope)
+            addModulation (modulations, freeSlots, DirectWaveTag.MODULATION_SOURCE_ENV1, DirectWaveTag.MODULATION_TARGET_PITCH, pitchEnvelopeStrength, pitchEnvelopeStrength);
 
         final ByteArrayOutputStream out = new ByteArrayOutputStream ();
         final AtomicBoolean isFirstFilter = new AtomicBoolean (true);
+        final AtomicBoolean isFirstZoneEnvelope = new AtomicBoolean (true);
         final int [] lfoIndex = new int [1];
-        final Optional<List<DirectWaveChunk>> chunksOpt = DirectWaveChunk.parseAll (DirectWaveTag.TEMPLATE_CONTAINER, 0);
-        if (chunksOpt.isEmpty ())
-            throw new IOException (Functions.getMessage ("IDS_NOTIFY_ERR_BAD_METADATA_FILE", "DirectWaveTag.TEMPLATE_CONTAINER"));
+        final int [] modulationIndex = new int [1];
         for (final DirectWaveChunk chunk: chunksOpt.get ())
             switch (chunk.getTag ())
             {
@@ -239,16 +451,32 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
                     break;
 
                 case DirectWaveTag.TAG_AUDIO_FORMAT:
-                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_AUDIO_FORMAT, createAudioFormat (chunk.getPayload (), zone, audioMetadata, frames));
+                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_AUDIO_FORMAT, createAudioFormat (chunk.getPayload (), zone, audioMetadata, frames, isMonolithic));
                     break;
 
                 case DirectWaveTag.TAG_AMP_ENVELOPE:
                     DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_AMP_ENVELOPE, createAmplitudeEnvelope (chunk.getPayload (), zone));
                     break;
 
+                case DirectWaveTag.TAG_BLOCK_01F8:
+                    // The semi-tones of the tuning are baked into the root key (see
+                    // getAdjustedRootKey), the rest is written as the fine tuning in cents
+                    final byte [] parameters = chunk.getPayload ().clone ();
+                    final double tuning = zone.getTuning ();
+                    parameters[DirectWaveTag.PARAMETERS_FINE_TUNE] = (byte) Math.clamp (Math.round ((tuning - Math.round (tuning)) * 100.0), -50, 50);
+                    parameters[DirectWaveTag.PARAMETERS_KEY_TRACKING] = (byte) Math.clamp (Math.round (zone.getKeyTracking () * 100.0), 0, 100);
+                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_BLOCK_01F8, parameters);
+                    break;
+
                 case DirectWaveTag.TAG_FILTER:
                     // Only the first of the two filter blocks is filled
                     DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_FILTER, isFirstFilter.getAndSet (false) ? createFilter (chunk.getPayload (), zone) : chunk.getPayload ());
+                    break;
+
+                case DirectWaveTag.TAG_ZONE_ENVELOPE:
+                    // Only the first of the two zone envelopes is filled
+                    final boolean isFirstEnvelope = isFirstZoneEnvelope.getAndSet (false);
+                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_ZONE_ENVELOPE, hasPitchEnvelope && isFirstEnvelope ? createZoneEnvelope (chunk.getPayload (), pitchEnvelopeModulator.getSource ()) : chunk.getPayload ());
                     break;
 
                 case DirectWaveTag.TAG_LFO:
@@ -258,15 +486,15 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
                     break;
 
                 case DirectWaveTag.TAG_MODULATION:
-                    // Fill the unused slots of the matrix, the used ones are program defaults
-                    final byte [] slot = chunk.getPayload ();
-                    final boolean isFree = DirectWaveChunk.readIntLE (slot, DirectWaveTag.MODULATION_SOURCE) == 0;
-                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_MODULATION, isFree && !modulations.isEmpty () ? modulations.remove (0) : slot);
+                    final byte [] slot = modulations.get (Integer.valueOf (modulationIndex[0]));
+                    modulationIndex[0]++;
+                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_MODULATION, slot == null ? chunk.getPayload () : slot);
                     break;
 
                 case DirectWaveTag.TAG_SAMPLE_TERMINATOR:
                     // The embedded audio is the last block of the container
-                    DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_EMBEDDED_AUDIO, createEmbeddedAudio (sampleData.get (), frames));
+                    if (isMonolithic)
+                        DirectWaveChunk.writeChunk (out, DirectWaveTag.TAG_EMBEDDED_AUDIO, createEmbeddedAudio (sampleData.get (), frames));
                     DirectWaveChunk.writeChunk (out, chunk.getTag (), chunk.getPayload ());
                     break;
 
@@ -347,6 +575,28 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
     }
 
 
+    /**
+     * Fill a zone envelope block with an envelope. The four floats are the attack, decay, sustain
+     * and release knob positions like for the amplitude envelope, but the output of a zone envelope
+     * is the square of its level, therefore the sustain knob is the square root of the sustain
+     * level. An envelope without a sustain level holds its full level.
+     *
+     * @param template The template payload of the zone envelope block
+     * @param envelope The envelope
+     * @return The filled block payload
+     */
+    private static byte [] createZoneEnvelope (final byte [] template, final IEnvelope envelope)
+    {
+        final byte [] payload = template.clone ();
+        writeEnvelopeTime (payload, 0, Math.max (0, envelope.getAttackTime ()));
+        writeEnvelopeTime (payload, 4, Math.max (0, envelope.getDecayTime ()));
+        final double sustain = envelope.getSustainLevel () < 0 ? 1 : Math.clamp (envelope.getSustainLevel (), 0, 1);
+        DirectWaveChunk.writeFloatLE (payload, 8, (float) Math.sqrt (sustain));
+        writeEnvelopeTime (payload, 12, Math.max (0, envelope.getReleaseTime ()));
+        return payload;
+    }
+
+
     private static void writeEnvelopeTime (final byte [] payload, final int offset, final double time)
     {
         if (time >= 0)
@@ -396,14 +646,78 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
 
 
     /**
-     * Check if a modulator has a depth and a source which is set.
+     * Check if a modulator has a depth (or a modulation wheel depth) and a source which is set.
      *
      * @param modulator The modulator to check
      * @return True if it modulates
      */
     private static boolean isModulating (final ILfoModulator modulator)
     {
-        return modulator != null && Math.abs (modulator.getDepth ()) > 0.0001 && modulator.getSource () != null && modulator.getSource ().isSet ();
+        return modulator != null && (Math.abs (modulator.getDepth ()) > 0.0001 || Math.abs (modulator.getDepthModWheelModulator ().getDepth ()) > 0.0001) && modulator.getSource () != null && modulator.getSource ().isSet ();
+    }
+
+
+    /**
+     * Get the depth of a modulator with the modulation wheel fully up.
+     *
+     * @param modulator The modulator
+     * @return The depth in the range of [-1..1]
+     */
+    private static double getFullDepth (final ILfoModulator modulator)
+    {
+        final double depth = modulator.getDepth ();
+        final double modWheelDepth = modulator.getDepthModWheelModulator ().getDepth ();
+        final double sign = Math.signum (depth == 0 ? modWheelDepth : depth);
+        return Math.clamp (sign * (Math.abs (depth) + Math.abs (modWheelDepth)), -1, 1);
+    }
+
+
+    /**
+     * Get the zone LFO which the filter cutoff modulation can use. DirectWave has only two zone
+     * LFOs which only store the waveform and the rate. The cutoff shares an LFO which is already
+     * used with the same waveform and rate, otherwise it takes a free one.
+     *
+     * @param lfoSources The LFOs used for the pitch and the volume, null if unused
+     * @param lfo The LFO of the cutoff modulation
+     * @return The index of the LFO to use (0 or 1), -1 if both are used with different settings
+     */
+    private static int getLfoIndex (final ILfo [] lfoSources, final ILfo lfo)
+    {
+        for (int i = 0; i < lfoSources.length; i++)
+            if (lfoSources[i] != null && lfoSources[i].getWaveform () == lfo.getWaveform () && Math.abs (lfoSources[i].getRate () - lfo.getRate ()) < 0.001)
+                return i;
+        for (int i = 0; i < lfoSources.length; i++)
+            if (lfoSources[i] == null)
+                return i;
+        return -1;
+    }
+
+
+    /**
+     * Put the slot which routes an LFO to its target into the next free slot of the modulation
+     * matrix. If the modulation wheel changes the strength, a second slot routes the wheel to the
+     * amount of the first one. With the wheel fully up the strength of the wheel slot times
+     * {@link DirectWaveTag#MODULATION_AMOUNT_RANGE} is added to the amount of the first slot.
+     *
+     * @param modulations Where to put the slots by their index
+     * @param freeSlots The indices of the free slots of the template, used ones are removed
+     * @param source The modulation source, one of the zone LFOs
+     * @param target The modulation target
+     * @param strength The modulation strength without the wheel in the range of [-1..1]
+     * @param fullStrength The modulation strength with the wheel fully up in the range of [-1..1]
+     */
+    private static void addModulation (final Map<Integer, byte []> modulations, final List<Integer> freeSlots, final int source, final int target, final double strength, final double fullStrength)
+    {
+        if (freeSlots.isEmpty ())
+            return;
+        final Integer slot = freeSlots.remove (0);
+        modulations.put (slot, createModulation (source, target, toModulationAmount (strength)));
+
+        final double amountDifference = toModulationAmount (fullStrength) - toModulationAmount (strength);
+        if (Math.abs (amountDifference) < 0.0001 || freeSlots.isEmpty ())
+            return;
+        final double wheelAmount = toModulationAmount (amountDifference / DirectWaveTag.MODULATION_AMOUNT_RANGE);
+        modulations.put (freeSlots.remove (0), createModulation (DirectWaveTag.MODULATION_SOURCE_WHEEL, DirectWaveTag.MODULATION_TARGET_SLOT + slot.intValue (), wheelAmount));
     }
 
 
@@ -428,24 +742,36 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
 
 
     /**
-     * Create the payload of one modulation matrix slot. The amount is bipolar around
-     * {@link DirectWaveTag#MODULATION_NEUTRAL} and the strength is the cube of the distance from
-     * it, see the design document.
+     * Create the payload of one modulation matrix slot.
      *
      * @param source The modulation source
      * @param target The modulation target
-     * @param strength The modulation strength in the range of [-1..1]
+     * @param amount The modulation amount in the range of [0..1]
      * @return The payload
      */
-    private static byte [] createModulation (final int source, final int target, final double strength)
+    private static byte [] createModulation (final int source, final int target, final double amount)
     {
         final byte [] payload = new byte [8];
         DirectWaveChunk.writeShortLE (payload, DirectWaveTag.MODULATION_SOURCE, source);
         DirectWaveChunk.writeShortLE (payload, DirectWaveTag.MODULATION_TARGET, target);
+        DirectWaveChunk.writeFloatLE (payload, DirectWaveTag.MODULATION_AMOUNT, (float) Math.clamp (amount, 0, 1));
+        return payload;
+    }
+
+
+    /**
+     * Convert a modulation strength into the amount of a modulation matrix slot. The amount is
+     * bipolar around {@link DirectWaveTag#MODULATION_NEUTRAL} and the strength is the cube of the
+     * distance from it, see the design document.
+     *
+     * @param strength The modulation strength in the range of [-1..1]
+     * @return The amount in the range of [0..1]
+     */
+    private static double toModulationAmount (final double strength)
+    {
         final double clamped = Math.clamp (strength, -1, 1);
         final double distance = Math.cbrt (Math.abs (clamped)) / 2.0;
-        DirectWaveChunk.writeFloatLE (payload, DirectWaveTag.MODULATION_AMOUNT, (float) (DirectWaveTag.MODULATION_NEUTRAL + Math.signum (clamped) * distance));
-        return payload;
+        return DirectWaveTag.MODULATION_NEUTRAL + Math.signum (clamped) * distance;
     }
 
 
@@ -470,10 +796,12 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
      * @param template The template payload of the audio format block
      * @param zone The sample zone
      * @param audioMetadata The metadata of the audio of the zone
-     * @param frames The number of frames of the audio, rounded up to a full audio block
+     * @param frames The number of frames of the audio, rounded up to a full audio block if the
+     *            audio is embedded
+     * @param isMonolithic True if the audio is embedded into the DWP file
      * @return The filled block payload
      */
-    private static byte [] createAudioFormat (final byte [] template, final ISampleZone zone, final IAudioMetadata audioMetadata, final int frames)
+    private static byte [] createAudioFormat (final byte [] template, final ISampleZone zone, final IAudioMetadata audioMetadata, final int frames, final boolean isMonolithic)
     {
         final byte [] audioFormat = template.clone ();
         DirectWaveChunk.writeIntLE (audioFormat, DirectWaveTag.FORMAT_FRAME_COUNT, frames);
@@ -487,6 +815,11 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
             stride <<= 1;
         DirectWaveChunk.writeIntLE (audioFormat, DirectWaveTag.FORMAT_BYTES_PER_FRAME, Math.max (4, stride));
         DirectWaveChunk.writeFloatLE (audioFormat, DirectWaveTag.FORMAT_SAMPLE_RATE, audioMetadata.getSampleRate ());
+        // The WAV files are written with the resolution of the source (16 bit in the factory
+        // programs, 32 bit for programs sampled as float); the embedded audio keeps the value of
+        // the template, which DirectWave accepts for any resolution of the FLAC stream
+        if (!isMonolithic)
+            DirectWaveChunk.writeIntLE (audioFormat, DirectWaveTag.FORMAT_RESOLUTION, audioMetadata.getBitResolution ());
 
         final List<ISampleLoop> loops = zone.getLoops ();
         if (loops.isEmpty ())
@@ -539,9 +872,9 @@ public class DirectWaveCreator extends AbstractCreator<EmptySettingsUI>
 
 
     /**
-     * Get the root key of the zone with the semitones of the zone tuning applied. DirectWave does
-     * not have a documented tuning field, therefore the tuning is baked into the root key as good
-     * as possible (the cents rest is lost).
+     * Get the root key of the zone with the semitones of the zone tuning applied. The semi-tones
+     * are baked into the root key, which keeps the files inside the byte patterns of the known
+     * factory programs; the cents rest is written as the fine tuning of the zone.
      *
      * @param zone The zone
      * @return The adjusted root key

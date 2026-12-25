@@ -9,6 +9,7 @@ import java.util.Optional;
 import de.mossgrabers.convertwithmoss.core.algorithm.MathUtils;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultFilter;
 
 
@@ -27,8 +28,11 @@ public class TALSamplerConstants
      */
     public static final double       ZONE_VOLUME_0_DB  = 0.7843;
 
-    /** The current file format version to set. */
-    public static final String       CURRENT_VERSION   = "9";
+    /**
+     * The current file format version to set. Version 12 is required for the Sine wave form of the
+     * LFOs, a file with an older version is read by the plug-in with only 5 wave forms.
+     */
+    public static final String       CURRENT_VERSION   = "12";
 
     /**
      * The longest stage of an envelope in seconds, which the value 1 of an attack, hold or release
@@ -52,6 +56,18 @@ public class TALSamplerConstants
     public static final double       DECAY_TIME_FACTOR = 37.1;
     private static final double      DECAY_EXPONENT    = 3.75;
 
+    /** The modulation range of the master tune in cents: the amount is -12..12 semitones. */
+    public static final double       TUNE_RANGE_CENTS  = 1200.0;
+    /**
+     * The modulation range of the cutoff in cents: the normalized cutoff covers 140 semitones, see
+     * {@link MathUtils#denormalizeCutoff(double)}.
+     */
+    public static final double       CUTOFF_RANGE      = 14000.0;
+    /** The highest rate of an LFO in Hertz. */
+    private static final double      LFO_MAX_RATE      = 200.0;
+    /** The smallest volume of a tremolo to avoid an infinite dB value. */
+    private static final double      MIN_VOLUME        = 0.001;
+
     /**
      * The maximum number of voices which can be played. Like all other parameters of the format,
      * the number of voices is not stored as a plain count but normalized into the range of [0..1].
@@ -62,7 +78,7 @@ public class TALSamplerConstants
      */
     public static final int          MAX_VOICES        = 12;
     /** The IDs to for the 4 layers. */
-    protected static final String [] LAYERS            = new String []
+    protected static final String [] LAYERS            =
     {
         "a",
         "b",
@@ -71,7 +87,7 @@ public class TALSamplerConstants
     };
 
     private static final double      INDEX_OFFSET      = 0.0833333333333333;
-    private static final int []      LOW_PASS_POLES    = new int []
+    private static final int []      LOW_PASS_POLES    =
     {
         4,
         2,
@@ -298,6 +314,116 @@ public class TALSamplerConstants
     public static double dbToVolume (final double volumeDB)
     {
         return Math.clamp (Math.pow (10.0, volumeDB / 40.0) / 2.0, 0.0, 1.0);
+    }
+
+
+    /**
+     * Convert the LFO rate attribute to Hertz. The plug-in displays the rate as 200 x^3 Hz: 0.3 is
+     * 5.40Hz, 0.7216 is 75.14Hz and 1.0 is 200Hz.
+     *
+     * @param value The rate attribute in the range of [0..1]
+     * @return The rate in Hertz
+     */
+    public static double lfoRateToHertz (final double value)
+    {
+        final double rate = Math.clamp (value, 0.0, 1.0);
+        return LFO_MAX_RATE * rate * rate * rate;
+    }
+
+
+    /**
+     * Inverse of {@link #lfoRateToHertz(double)}.
+     *
+     * @param hertz The rate in Hertz
+     * @return The rate attribute in the range of [0..1]
+     */
+    public static double hertzToLfoRate (final double hertz)
+    {
+        return Math.clamp (Math.cbrt (hertz / LFO_MAX_RATE), 0.0, 1.0);
+    }
+
+
+    /**
+     * Get the LFO wave form from the wave form attribute. The plug-in offers Triangle, Saw,
+     * Rectangle, S&amp;H Random, Noise and Sine. Since version 12 the attribute is the index
+     * divided by 5 (verified with presets saved by the plug-in: Triangle 0, Saw 0.2, Rectangle 0.4,
+     * Random 0.6, Noise 0.8, Sine 1.0). The plug-in reads a file of an older version with only the
+     * first 5 wave forms, the index divided by 4: a version 9 file with the value 1.0 plays Noise.
+     * The presets of version 1.5 store the index divided by 2.
+     *
+     * @param value The wave form attribute
+     * @param version The version of the file format
+     * @return The wave form
+     */
+    public static LfoWaveform getLfoWaveform (final double value, final double version)
+    {
+        final double maxIndex;
+        if (version < 2)
+            maxIndex = 2.0;
+        else
+            maxIndex = version < 12 ? 4.0 : 5.0;
+        final int index = (int) Math.round (value * maxIndex);
+        return switch (index)
+        {
+            case 1 -> LfoWaveform.SAWTOOTH_UP;
+            case 2 -> LfoWaveform.SQUARE;
+            case 3, 4 -> LfoWaveform.RANDOM;
+            case 5 -> LfoWaveform.SINE;
+            default -> LfoWaveform.TRIANGLE;
+        };
+    }
+
+
+    /**
+     * Get the wave form attribute of an LFO wave form, the inverse of
+     * {@link #getLfoWaveform(double, double)} for the current version. The falling saw-tooth is
+     * written as the rising one (the depth of the modulation needs to be inverted).
+     *
+     * @param waveform The wave form
+     * @return The wave form attribute
+     */
+    public static double getLfoWaveformValue (final LfoWaveform waveform)
+    {
+        return switch (waveform)
+        {
+            case SAWTOOTH_UP, SAWTOOTH_DOWN -> 0.2;
+            case SQUARE -> 0.4;
+            case RANDOM -> 0.6;
+            case SINE -> 1.0;
+            default -> 0;
+        };
+    }
+
+
+    /**
+     * Convert the displayed amount of a modulation of the master volume into the attenuation in dB
+     * at the negative peak of a bipolar source. The amount is added to the main volume, which is
+     * converted with {@link #volumeToDb(double)}.
+     *
+     * @param mainVolume The main volume in the range of [0..1]
+     * @param displayAmount The displayed amount of the modulation in the range of [-1..1]
+     * @return The attenuation in dB, negative for a negative amount
+     */
+    public static double volumeAmountToDb (final double mainVolume, final double displayAmount)
+    {
+        final double volume = Math.max (mainVolume, MIN_VOLUME);
+        final double lowered = Math.max (volume - Math.abs (displayAmount), MIN_VOLUME);
+        return Math.signum (displayAmount) * (volumeToDb (volume) - volumeToDb (lowered));
+    }
+
+
+    /**
+     * Inverse of {@link #volumeAmountToDb(double, double)}.
+     *
+     * @param mainVolume The main volume in the range of [0..1]
+     * @param db The attenuation in dB, negative for a negative amount
+     * @return The displayed amount of the modulation in the range of [-1..1]
+     */
+    public static double dbToVolumeAmount (final double mainVolume, final double db)
+    {
+        final double volume = Math.max (mainVolume, MIN_VOLUME);
+        final double lowered = dbToVolume (volumeToDb (volume) - Math.abs (db));
+        return Math.signum (db) * Math.clamp (volume - lowered, 0.0, 1.0);
     }
 
 

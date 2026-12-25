@@ -9,10 +9,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 import de.mossgrabers.convertwithmoss.core.model.IAudioMetadata;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
@@ -68,8 +69,9 @@ public enum ZoneChannels
                 {
                     // First iteration, store if mono or stereo
                     stereo = Boolean.valueOf (isStereo);
-                    // If it is already stereo, it cannot be split stereo
-                    if (isStereo && splitStereo == null)
+                    // If it is already stereo or not hard panned, it cannot be split stereo. A hard
+                    // panned zone needs at least one more zone, which is checked below
+                    if (isStereo || !isHardPanned (sampleZone))
                         splitStereo = Boolean.FALSE;
                 }
                 else
@@ -80,10 +82,7 @@ public enum ZoneChannels
 
                     // Check for split stereo which needs to be hard panned left or right
                     if (!isStereo && (splitStereo == null || splitStereo.booleanValue ()))
-                    {
-                        final double panning = sampleZone.getPanning ();
-                        splitStereo = Boolean.valueOf (panning <= -1 || panning >= 1);
-                    }
+                        splitStereo = Boolean.valueOf (isHardPanned (sampleZone));
                 }
             }
 
@@ -91,6 +90,19 @@ public enum ZoneChannels
             return ZoneChannels.STEREO;
 
         return splitStereo != null && splitStereo.booleanValue () ? ZoneChannels.SPLIT_STEREO : ZoneChannels.MONO;
+    }
+
+
+    /**
+     * Test if a zone is panned hard left or right.
+     *
+     * @param sampleZone The zone to test
+     * @return True if it is hard panned
+     */
+    private static boolean isHardPanned (final ISampleZone sampleZone)
+    {
+        final double panning = sampleZone.getPanning ();
+        return panning <= -1 || panning >= 1;
     }
 
 
@@ -118,8 +130,8 @@ public enum ZoneChannels
 
         // Sort both arrays so that the matching pairs are at the same index, the same way the
         // combination does it
-        Collections.sort (leftSampleZones, SAMPLE_ZONE_COMPARATOR);
-        Collections.sort (rightSampleZones, SAMPLE_ZONE_COMPARATOR);
+        leftSampleZones.sort (SAMPLE_ZONE_COMPARATOR);
+        rightSampleZones.sort (SAMPLE_ZONE_COMPARATOR);
 
         for (int i = 0; i < size; i++)
         {
@@ -186,22 +198,11 @@ public enum ZoneChannels
      */
     public static Optional<IGroup> combineSplitStereo (final List<ISampleZone> leftSampleZones, final List<ISampleZone> rightSampleZones) throws IOException
     {
-        // Size of left/right must match
-        final int size = leftSampleZones.size ();
-        if (size != rightSampleZones.size ())
+        if (!canCombine (leftSampleZones, rightSampleZones))
             return Optional.empty ();
 
-        // Sort both arrays by all of their relevant attributes which means that the matching pairs
-        // are at the same index
-        Collections.sort (leftSampleZones, SAMPLE_ZONE_COMPARATOR);
-        Collections.sort (rightSampleZones, SAMPLE_ZONE_COMPARATOR);
-
-        // Audio metadata must match as well as the loops of the left/right pairs!
-        for (int i = 0; i < size; i++)
-            if (!compareSampleZones (leftSampleZones.get (i), rightSampleZones.get (i)))
-                return Optional.empty ();
-
         // Finally, combine the left/right pairs
+        final int size = leftSampleZones.size ();
         final IGroup group = new DefaultGroup ();
         for (int i = 0; i < size; i++)
         {
@@ -231,6 +232,90 @@ public enum ZoneChannels
         }
 
         return Optional.of (group);
+    }
+
+
+    /**
+     * Creates stereo sample zones (with stereo sample files) from split stereo sample zones. The
+     * zones of each key-switch are combined separately since the articulations usually share their
+     * mapping, which would otherwise pair the left channel of one articulation with the right
+     * channel of another one. Important: the input must have been checked to be split stereo with
+     * the detectChannelConfiguration method.
+     *
+     * @param groups The groups containing the sample zones
+     * @return One group with the resulting stereo sample zones for each key-switch (which is a
+     *         single group if there are no key-switches), empty if the combination is not possible
+     * @throws IOException Could not combine the files
+     */
+    public static Optional<List<IGroup>> combineSplitStereoByKeySwitch (final List<IGroup> groups) throws IOException
+    {
+        final Map<Integer, List<IGroup>> keySwitchGroups = new TreeMap<> ();
+        for (final IGroup group: groups)
+            keySwitchGroups.computeIfAbsent (Integer.valueOf (group.getKeySwitch ()), _ -> new ArrayList<> ()).add (group);
+
+        // Check all key-switches before any of them is combined, since the combination changes the
+        // zones
+        final List<List<ISampleZone>> leftSampleZones = new ArrayList<> ();
+        final List<List<ISampleZone>> rightSampleZones = new ArrayList<> ();
+        for (final List<IGroup> keySwitchGroup: keySwitchGroups.values ())
+        {
+            final List<ISampleZone> left = new ArrayList<> ();
+            final List<ISampleZone> right = new ArrayList<> ();
+            getSplitStereo (keySwitchGroup, left, right);
+            if (!canCombine (left, right))
+                return Optional.empty ();
+            leftSampleZones.add (left);
+            rightSampleZones.add (right);
+        }
+
+        final List<IGroup> stereoGroups = new ArrayList<> ();
+        int index = 0;
+        for (final Map.Entry<Integer, List<IGroup>> entry: keySwitchGroups.entrySet ())
+        {
+            final Optional<IGroup> stereoGroup = combineSplitStereo (leftSampleZones.get (index), rightSampleZones.get (index));
+            index++;
+            if (stereoGroup.isEmpty ())
+                return Optional.empty ();
+            final IGroup group = stereoGroup.get ();
+            final int keySwitch = entry.getKey ().intValue ();
+            if (keySwitch >= 0)
+            {
+                group.setKeySwitch (keySwitch);
+                group.setName (entry.getValue ().get (0).getName ());
+            }
+            stereoGroups.add (group);
+        }
+        return Optional.of (stereoGroups);
+    }
+
+
+    /**
+     * Checks if the given left and right zones can be combined to stereo zones. Both lists are
+     * sorted by all of their relevant attributes which means that the matching pairs are at the
+     * same index afterwards.
+     *
+     * @param leftSampleZones The zones which are panned hard left
+     * @param rightSampleZones The zones which are panned hard right
+     * @return True if all pairs can be combined
+     * @throws IOException Could not read the audio metadata
+     */
+    private static boolean canCombine (final List<ISampleZone> leftSampleZones, final List<ISampleZone> rightSampleZones) throws IOException
+    {
+        // Size of left/right must match
+        final int size = leftSampleZones.size ();
+        if (size != rightSampleZones.size ())
+            return false;
+
+        // Sort both arrays by all of their relevant attributes which means that the matching pairs
+        // are at the same index
+        leftSampleZones.sort (SAMPLE_ZONE_COMPARATOR);
+        rightSampleZones.sort (SAMPLE_ZONE_COMPARATOR);
+
+        // Audio metadata must match as well as the loops of the left/right pairs!
+        for (int i = 0; i < size; i++)
+            if (!compareSampleZones (leftSampleZones.get (i), rightSampleZones.get (i)))
+                return false;
+        return true;
     }
 
 

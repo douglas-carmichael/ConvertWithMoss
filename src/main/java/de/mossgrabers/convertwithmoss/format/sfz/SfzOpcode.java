@@ -43,6 +43,26 @@ public class SfzOpcode
     public static final String SEQ_LENGTH            = "seq_length";
 
     // -----------------------------------------------------------
+    // Key-switch opcodes
+
+    /** SFZ v1. The lowest key of the key-switch range. */
+    public static final String SW_LO_KEY             = "sw_lokey";
+    /** SFZ v1. The highest key of the key-switch range. */
+    public static final String SW_HI_KEY             = "sw_hikey";
+    /** SFZ v1. The region plays if this was the last key-switch played in the range. */
+    public static final String SW_LAST               = "sw_last";
+    /**
+     * SFZ v2. The region plays if the last key-switch is in the range of sw_lolast and sw_hilast.
+     */
+    public static final String SW_LO_LAST            = "sw_lolast";
+    /** SFZ v2. The upper end of the key-switch range of sw_lolast. */
+    public static final String SW_HI_LAST            = "sw_hilast";
+    /** SFZ v1. The key-switch which is active before any key-switch is played. */
+    public static final String SW_DEFAULT            = "sw_default";
+    /** ARIA. The name of the key-switch which is displayed in Sforzando. */
+    public static final String SW_LABEL              = "sw_label";
+
+    // -----------------------------------------------------------
     // Region opcodes
 
     /** ARIA. Sets what is displayed in the default info tab of Sforzando. */
@@ -184,6 +204,12 @@ public class SfzOpcode
     public static final String AMPLFO_DELAY          = "amplfo_delay";
     /** SFZ v1. The amplitude LFO (tremolo) fade-in time in seconds. */
     public static final String AMPLFO_FADE           = "amplfo_fade";
+    /** SFZ v1. The amplitude LFO (tremolo) depth added by the modulation wheel in decibels. */
+    public static final String AMPLFO_DEPTH_CC1      = "amplfo_depthcc1";
+    /**
+     * SFZ v2 alias. The amplitude LFO (tremolo) depth added by the modulation wheel in decibels.
+     */
+    public static final String AMPLFO_DEPTH_ONCC1    = "amplfo_depth_oncc1";
 
     // -----------------------------------------------------------
     // Filter opcodes
@@ -243,6 +269,10 @@ public class SfzOpcode
     public static final String FILLFO_DELAY          = "fillfo_delay";
     /** SFZ v1. The filter cutoff LFO fade-in time in seconds. */
     public static final String FILLFO_FADE           = "fillfo_fade";
+    /** SFZ v1. The filter cutoff LFO depth added by the modulation wheel in cent. */
+    public static final String FILLFO_DEPTH_CC1      = "fillfo_depthcc1";
+    /** SFZ v2 alias. The filter cutoff LFO depth added by the modulation wheel in cent. */
+    public static final String FILLFO_DEPTH_ONCC1    = "fillfo_depth_oncc1";
 
     /** Filter cutoff velocity tracking. */
     public static final String FIL_VELOCITY_TRACK    = "fil_veltrack";
@@ -307,6 +337,10 @@ public class SfzOpcode
     public static final String PITCHLFO_DELAY        = "pitchlfo_delay";
     /** SFZ v1. The pitch LFO (vibrato) fade-in time in seconds. */
     public static final String PITCHLFO_FADE         = "pitchlfo_fade";
+    /** SFZ v1. The pitch LFO (vibrato) depth added by the modulation wheel in cent. */
+    public static final String PITCHLFO_DEPTH_CC1    = "pitchlfo_depthcc1";
+    /** SFZ v2 alias. The pitch LFO (vibrato) depth added by the modulation wheel in cent. */
+    public static final String PITCHLFO_DEPTH_ONCC1  = "pitchlfo_depth_oncc1";
 
 
     /**

@@ -23,36 +23,41 @@ import de.mossgrabers.tools.ui.Functions;
 public class Sf2SampleDescriptor
 {
     /** A mono sample. */
-    public static final int MONO       = 1;
+    public static final int  MONO                   = 1;
     /** The right side mono sample of a stereo sample. */
-    public static final int RIGHT      = 2;
+    public static final int  RIGHT                  = 2;
     /** The left side mono sample of a stereo sample. */
-    public static final int LEFT       = 4;
+    public static final int  LEFT                   = 4;
     /** A linked sample. */
-    public static final int LINKED     = 8;
+    public static final int  LINKED                 = 8;
     /** A mono sample located in the ROM. */
-    public static final int ROM_MONO   = 32769;
+    public static final int  ROM_MONO               = 32769;
     /** The right side mono sample of a stereo sample located in the ROM. */
-    public static final int ROM_RIGHT  = 32770;
+    public static final int  ROM_RIGHT              = 32770;
     /** The left side mono sample of a stereo sample located in the ROM. */
-    public static final int ROM_LEFT   = 32772;
+    public static final int  ROM_LEFT               = 32772;
     /** A linked sample located in the ROM. */
-    public static final int ROM_LINKED = 32776;
+    public static final int  ROM_LINKED             = 32776;
 
-    private final int       sampleIndex;
-    private final byte []   sampleData;
-    private final byte []   sample24Data;
+    /** The sample rate of all samples of a SoundFont 1. */
+    private static final int SOUNDFONT1_SAMPLE_RATE = 44100;
+    /** The root key of a SoundFont 1 sample if its zone does not set the pitch. */
+    private static final int SOUNDFONT1_ROOT_KEY    = 60;
 
-    private String          name;
-    private long            start;
-    private long            end;
-    private long            startLoop;
-    private long            endLoop;
-    private long            sampleRate;
-    private int             originalPitch;
-    private int             pitchCorrection;
-    private int             sampleLink;
-    private int             sampleType;
+    private final int        sampleIndex;
+    private final byte []    sampleData;
+    private final byte []    sample24Data;
+
+    private String           name;
+    private long             start;
+    private long             end;
+    private long             startLoop;
+    private long             endLoop;
+    private long             sampleRate;
+    private int              originalPitch;
+    private int              pitchCorrection;
+    private int              sampleLink;
+    private int              sampleType;
 
 
     /**
@@ -101,6 +106,33 @@ public class Sf2SampleDescriptor
         this.sampleType = chunk.getTwoBytesAsUnsignedInt (offset + 44);
         if (this.sampleType >= LINKED)
             throw new ParseException (Functions.getMessage ("IDS_NOTIFY_ERR_UNSUPPORTED_SAMPLE_TYPE"));
+    }
+
+
+    /**
+     * Reads the data from a sample header chunk of a SoundFont 1. Its 16 bytes contain only the
+     * addresses. All samples are mono and have a sample rate of 44.1kHz, the name is stored in a
+     * separate chunk and the pitch is set by a generator of the instrument zone.
+     *
+     * @param offset The offset to start reading
+     * @param chunk The chunk to read
+     * @param name The name of the sample
+     * @param isInRom True if the sample is in the ROM of the sound card and not in the file
+     */
+    public void readSoundFont1Header (final int offset, final RawRIFFChunk chunk, final String name, final boolean isInRom)
+    {
+        this.name = name;
+
+        this.start = chunk.getFourBytesAsUnsignedInt (offset);
+        this.end = chunk.getFourBytesAsUnsignedInt (offset + 4);
+        this.startLoop = chunk.getFourBytesAsUnsignedInt (offset + 8);
+        this.endLoop = chunk.getFourBytesAsUnsignedInt (offset + 12);
+
+        this.sampleRate = SOUNDFONT1_SAMPLE_RATE;
+        this.originalPitch = SOUNDFONT1_ROOT_KEY;
+        this.pitchCorrection = 0;
+        this.sampleLink = 0;
+        this.sampleType = isInRom ? ROM_MONO : MONO;
     }
 
 

@@ -5,6 +5,7 @@
 package de.mossgrabers.convertwithmoss.file.wav;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import de.mossgrabers.convertwithmoss.exception.ParseException;
@@ -27,6 +28,7 @@ public class SampleChunk extends AbstractSpecificRIFFChunk
     public static final int             LOOP_BACKWARDS   = 2;
 
     private static final int            CHUNK_SIZE       = 36;
+    private static final int            MIN_CHUNK_SIZE   = 32;
     private static final int            LOOP_SIZE        = 24;
 
     private final List<SampleChunkLoop> loops;
@@ -42,7 +44,6 @@ public class SampleChunk extends AbstractSpecificRIFFChunk
         super (WaveRiffChunkId.SMPL_ID, CHUNK_SIZE + numSampleLoops * LOOP_SIZE);
 
         this.setNumSampleLoops (numSampleLoops);
-        this.setSamplerData (numSampleLoops * LOOP_SIZE);
 
         this.loops = new ArrayList<> (numSampleLoops);
         for (int i = 0; i < numSampleLoops; i++)
@@ -60,7 +61,15 @@ public class SampleChunk extends AbstractSpecificRIFFChunk
     {
         super (WaveRiffChunkId.SMPL_ID, chunk);
 
-        final byte [] data = chunk.getData ();
+        byte [] data = chunk.getData ();
+
+        // Some files (e.g. of the Battery 1 library) contain a sample chunk without the last field
+        // (the size of the sampler data): add the missing field
+        if (data.length >= MIN_CHUNK_SIZE && data.length < CHUNK_SIZE)
+        {
+            data = Arrays.copyOf (data, CHUNK_SIZE);
+            chunk.setData (data);
+        }
 
         // Check loop data
         final int additionalDataSize = data.length - CHUNK_SIZE;
@@ -147,12 +156,24 @@ public class SampleChunk extends AbstractSpecificRIFFChunk
      * reverses that encoding, so together with {@link #getMIDIPitchFractionAsCents()} it returns
      * the intended root key and fine tuning.
      *
-     * @return The four bytes converted to an integer
+     * <p>
+     * Some devices write invalid values: the Akai MPC500/1000/2500 store the note in big-endian
+     * order (e.g. 60 as 0x3C000000), which is corrected. Other values outside of the MIDI range are
+     * ignored.
+     *
+     * @return The unity note in the range of [0..127] or -1 if the stored value is invalid
      */
     public int getMIDIUnityNote ()
     {
-        final int unityNote = this.rawRiffChunk.getFourBytesAsUnsignedInt (0x0C);
-        return this.getMIDIPitchFractionAsCents () < 0 ? unityNote - 1 : unityNote;
+        int unityNote = this.rawRiffChunk.getFourBytesAsUnsignedInt (0x0C);
+        if (unityNote < 0 || unityNote > 127)
+        {
+            final int swapped = Integer.reverseBytes (unityNote);
+            if (swapped < 0 || swapped > 127)
+                return -1;
+            unityNote = swapped;
+        }
+        return this.getMIDIPitchFractionAsCents () < 0 && unityNote > 0 ? unityNote - 1 : unityNote;
     }
 
 
@@ -297,9 +318,10 @@ public class SampleChunk extends AbstractSpecificRIFFChunk
 
 
     /**
-     * The sampler data value specifies the number of bytes that will follow this chunk (including
-     * the entire sample loop list). This value is greater than 0 when an application needs to save
-     * additional information. This value is reflected in this chunks data size value.
+     * The sampler data value specifies the number of bytes of sampler specific data which follow
+     * the list of the sample loops. This value is greater than 0 when an application needs to save
+     * additional information. Some applications set it to the size of the loop list instead, a
+     * written chunk always contains 0 since it does not contain any sampler specific data.
      *
      * @return The four bytes converted to an integer
      */
@@ -310,13 +332,16 @@ public class SampleChunk extends AbstractSpecificRIFFChunk
 
 
     /**
-     * Set the sampler data value.
+     * Get the manufacturer specific data which follows the list of the sample loops. The sampler
+     * data value is not used to calculate the size since it is not set consistently.
      *
-     * @param sampleDataSize The size
+     * @return The data, an empty array if there is none
      */
-    private void setSamplerData (final int sampleDataSize)
+    public byte [] getSamplerSpecificData ()
     {
-        this.rawRiffChunk.setIntAsFourBytes (0x20, sampleDataSize);
+        final byte [] data = this.rawRiffChunk.getData ();
+        final int start = CHUNK_SIZE + this.getNumSampleLoops () * LOOP_SIZE;
+        return start < data.length ? Arrays.copyOfRange (data, start, data.length) : new byte [0];
     }
 
 

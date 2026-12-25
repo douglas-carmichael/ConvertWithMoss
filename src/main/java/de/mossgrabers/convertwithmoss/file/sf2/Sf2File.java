@@ -10,6 +10,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -32,9 +33,10 @@ import de.mossgrabers.tools.ui.Functions;
 
 
 /**
- * Read/write a SoundFont 2 file. A SoundFont consists of a couple of presets. A preset consists of
- * one or more instrument layers (groups). An instrument references one or more samples. Synthesizer
- * and effect parameters can be applied on instrument and preset level.
+ * Read/write a SoundFont 2 file, also reads SoundFont 1 files. A SoundFont consists of a couple of
+ * presets. A preset consists of one or more instrument layers (groups). An instrument references
+ * one or more samples. Synthesizer and effect parameters can be applied on instrument and preset
+ * level.
  * <p>
  * Preset ->1:N Zones ->1:1 Instrument ->1:N Zone ->1:1 Sample.
  *
@@ -42,24 +44,30 @@ import de.mossgrabers.tools.ui.Functions;
  */
 public class Sf2File extends AbstractRIFFFile
 {
-    /** The length of the PBAG structure. */
-    private static final int                                      LENGTH_PBAG        = 4;
-    /** The length of the PMOD structure. */
-    private static final int                                      LENGTH_PMOD        = 10;
-    /** The length of the PGEN structure. */
-    private static final int                                      LENGTH_PGEN        = 4;
-    /** The length of the INST structure. */
-    private static final int                                      LENGTH_INST        = 22;
-    /** The length of the IBAG structure. */
-    private static final int                                      LENGTH_IBAG        = 4;
-    /** The length of the IMOD structure. */
-    private static final int                                      LENGTH_IMOD        = 10;
-    /** The length of the IGEN structure. */
-    private static final int                                      LENGTH_IGEN        = 4;
-    /** The length of the SHDR structure. */
-    private static final int                                      LENGTH_SHDR        = 46;
+    private static final String                                   IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER = "IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER";
 
-    private static final Collection<Class<? extends RiffChunkId>> SF2_RIFF_CHUNK_IDS = new ArrayList<> ();
+    /** The length of the PBAG structure. */
+    private static final int                                      LENGTH_PBAG                         = 4;
+    /** The length of the PMOD structure. */
+    private static final int                                      LENGTH_PMOD                         = 10;
+    /** The length of the PGEN structure. */
+    private static final int                                      LENGTH_PGEN                         = 4;
+    /** The length of the INST structure. */
+    private static final int                                      LENGTH_INST                         = 22;
+    /** The length of the IBAG structure. */
+    private static final int                                      LENGTH_IBAG                         = 4;
+    /** The length of the IMOD structure. */
+    private static final int                                      LENGTH_IMOD                         = 10;
+    /** The length of the IGEN structure. */
+    private static final int                                      LENGTH_IGEN                         = 4;
+    /** The length of the SHDR structure. */
+    private static final int                                      LENGTH_SHDR                         = 46;
+    /** The length of the SHDR structure of a SoundFont 1. */
+    private static final int                                      LENGTH_SHDR_V1                      = 16;
+    /** The length of a sample name in the SNAM chunk of a SoundFont 1. */
+    private static final int                                      LENGTH_SNAM                         = 20;
+
+    private static final Collection<Class<? extends RiffChunkId>> SF2_RIFF_CHUNK_IDS                  = new ArrayList<> ();
     static
     {
         Collections.addAll (SF2_RIFF_CHUNK_IDS, CommonRiffChunkId.class, InfoRiffChunkId.class, Sf2RiffChunkId.class);
@@ -71,6 +79,9 @@ public class Sf2File extends AbstractRIFFFile
 
     private Sf2DataChunk              dataChunk;
     private Sf2PresetDataChunk        presetDataChunk;
+    private int                       majorVersion  = 2;
+    private byte []                   sampleNames   = null;
+    private int                       numberOfRomZones;
 
 
     /**
@@ -138,6 +149,29 @@ public class Sf2File extends AbstractRIFFFile
 
 
     /**
+     * Get the major version of the SoundFont specification of the file.
+     *
+     * @return 1 for SoundFont 1 or 2 for SoundFont 2
+     */
+    public int getMajorVersion ()
+    {
+        return this.majorVersion;
+    }
+
+
+    /**
+     * Get the number of instrument zones which were removed when reading a SoundFont 1 since they
+     * use a sample from the ROM of the sound card.
+     *
+     * @return The number of removed zones
+     */
+    public int getNumberOfRomZones ()
+    {
+        return this.numberOfRomZones;
+    }
+
+
+    /**
      * Get all ignored (not handled) chunks.
      *
      * @return The ignored chunks
@@ -193,6 +227,12 @@ public class Sf2File extends AbstractRIFFFile
         if (id == Sf2RiffChunkId.SMPL_ID.getFourCC () || id == Sf2RiffChunkId.SM24_ID.getFourCC ())
         {
             this.dataChunk.add (chunk);
+            return;
+        }
+
+        if (id == Sf2RiffChunkId.SNAM_ID.getFourCC ())
+        {
+            this.sampleNames = chunk.getData ();
             return;
         }
 
@@ -264,7 +304,11 @@ public class Sf2File extends AbstractRIFFFile
 
         // Info chunk sub-chunks
         if (chunk.getType () == InfoRiffChunkId.INFO_ID.getFourCC ())
+        {
+            if (id == Sf2RiffChunkId.IFIL_ID.getFourCC () && chunk.getSize () >= 2)
+                this.majorVersion = chunk.getTwoBytesAsUnsignedInt (0);
             this.infoChunk.add (chunk);
+        }
         else
             // Ignore other chunks
             this.ignoredChunks.add (RiffChunkId.toASCII (chunk.getId ().getFourCC ()));
@@ -341,6 +385,10 @@ public class Sf2File extends AbstractRIFFFile
      */
     private void parsePresetModulators (final RawRIFFChunk chunk) throws ParseException
     {
+        // A SoundFont 1 has no modulators, the chunk contains only a terminal record of 6 bytes
+        if (this.majorVersion == 1)
+            return;
+
         // Check for sound PMOD structure
         final long size = chunk.getSize ();
         if (size % LENGTH_PMOD > 0)
@@ -512,6 +560,10 @@ public class Sf2File extends AbstractRIFFFile
      */
     private void parseInstrumentModulators (final RawRIFFChunk chunk) throws ParseException
     {
+        // A SoundFont 1 has no modulators, the chunk contains only a terminal record of 6 bytes
+        if (this.majorVersion == 1)
+            return;
+
         // Check for sound PMOD structure
         final long size = chunk.getSize ();
         if (size % LENGTH_IMOD > 0)
@@ -607,10 +659,16 @@ public class Sf2File extends AbstractRIFFFile
      */
     private void parseSampleHeader (final RawRIFFChunk chunk) throws ParseException
     {
+        if (this.majorVersion == 1)
+        {
+            this.parseSoundFont1SampleHeader (chunk);
+            return;
+        }
+
         // Check for sound IGEN structure
         final long size = chunk.getSize ();
         if (size % LENGTH_SHDR > 0)
-            throw new ParseException (Functions.getMessage ("IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER"));
+            throw new ParseException (Functions.getMessage (IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER));
 
         // Read all sample headers
         final List<Sf2SampleDescriptor> samples = new ArrayList<> ();
@@ -625,7 +683,71 @@ public class Sf2File extends AbstractRIFFFile
             samples.add (sampleDescriptor);
         }
 
-        // Assign samples to instrument zones
+        this.assignSamples (samples);
+    }
+
+
+    /**
+     * Parse all sample descriptors of a SoundFont 1. The samples in the ROM of the sound card are
+     * listed first, the first sample stored in the file starts at address 0. Afterwards, all
+     * generators are converted into the units of SoundFont 2.
+     *
+     * @param chunk The chunk to parse
+     * @throws ParseException Could not parse the sample headers chunk
+     */
+    private void parseSoundFont1SampleHeader (final RawRIFFChunk chunk) throws ParseException
+    {
+        final long size = chunk.getSize ();
+        if (size % LENGTH_SHDR_V1 > 0)
+            throw new ParseException (Functions.getMessage (IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER));
+        final Optional<byte []> sampleData = this.dataChunk.getSampleData ();
+        if (sampleData.isEmpty ())
+            throw new ParseException (Functions.getMessage ("IDS_NOTIFY_ERR_MISSING_SAMPLE_DATA_CHUNK"));
+
+        final List<Sf2SampleDescriptor> samples = new ArrayList<> ();
+        boolean isInRom = true;
+        for (int i = 0; i < size / LENGTH_SHDR_V1; i++)
+        {
+            final int offset = i * LENGTH_SHDR_V1;
+            if (chunk.getFourBytesAsUnsignedInt (offset) == 0)
+                isInRom = false;
+            final Sf2SampleDescriptor sampleDescriptor = new Sf2SampleDescriptor (i, sampleData.get (), null);
+            sampleDescriptor.readSoundFont1Header (offset, chunk, this.getSampleName (i), isInRom);
+            samples.add (sampleDescriptor);
+        }
+
+        this.assignSamples (samples);
+        this.numberOfRomZones = Sf1Converter.convert (this.presets, this.instruments);
+    }
+
+
+    /**
+     * Get the name of a sample from the sample names chunk of a SoundFont 1.
+     *
+     * @param index The index of the sample
+     * @return The name
+     */
+    private String getSampleName (final int index)
+    {
+        final int offset = index * LENGTH_SNAM;
+        if (this.sampleNames == null || offset + LENGTH_SNAM > this.sampleNames.length)
+            return "Sample " + (index + 1);
+        int length = 0;
+        while (length < LENGTH_SNAM && this.sampleNames[offset + length] != 0)
+            length++;
+        final String name = new String (this.sampleNames, offset, length, StandardCharsets.US_ASCII).trim ();
+        return name.isEmpty () ? "Sample " + (index + 1) : name;
+    }
+
+
+    /**
+     * Assign the samples to the instrument zones.
+     *
+     * @param samples All samples
+     * @throws ParseException A zone references a sample which does not exist or has no sample
+     */
+    private void assignSamples (final List<Sf2SampleDescriptor> samples) throws ParseException
+    {
         for (int i = 0; i < this.instruments.size () - 1; i++)
         {
             final Sf2Instrument instrument = this.instruments.get (i);
@@ -641,11 +763,30 @@ public class Sf2File extends AbstractRIFFFile
                 }
                 final int sampleIndex = value.intValue ();
                 if (sampleIndex >= samples.size ())
-                    throw new ParseException (Functions.getMessage ("IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER"));
+                    throw new ParseException (Functions.getMessage (IDS_NOTIFY_ERR_BROKEN_SAMPLE_HEADER));
                 final Sf2SampleDescriptor sampleDescriptor = samples.get (sampleIndex);
                 zone.setSample (sampleDescriptor);
             }
         }
+    }
+
+
+    /**
+     * Check if at least one of the samples of all presets has 24-bit.
+     *
+     * @return True if there is a 24-bit sample
+     */
+    private boolean contains24BitSamples ()
+    {
+        for (final Sf2Preset sf2Preset: this.presets)
+            for (int presetZoneIndex = 0; presetZoneIndex < sf2Preset.getZoneCount (); presetZoneIndex++)
+            {
+                final Sf2Instrument instrument = sf2Preset.getZone (presetZoneIndex).getInstrument ();
+                for (int instZoneIndex = 0; instZoneIndex < instrument.getZoneCount (); instZoneIndex++)
+                    if (instrument.getZone (instZoneIndex).getSample ().getSample24Data ().length > 0)
+                        return true;
+            }
+        return false;
     }
 
 
@@ -669,6 +810,8 @@ public class Sf2File extends AbstractRIFFFile
 
         // Create data chunk
 
+        final boolean contains24BitSamples = this.contains24BitSamples ();
+
         // Work around the GB limit of Java arrays
         final File tempSampleDataFile = File.createTempFile ("temp-sd", ".bin");
         tempSampleDataFile.deleteOnExit ();
@@ -688,8 +831,15 @@ public class Sf2File extends AbstractRIFFFile
                     for (int instZoneIndex = 0; instZoneIndex < instrument.getZoneCount (); instZoneIndex++)
                     {
                         final Sf2SampleDescriptor sample = instrument.getZone (instZoneIndex).getSample ();
-                        sampleOut.write (sample.getSampleData ());
-                        sample24Out.write (sample.getSample24Data ());
+                        final byte [] sampleData = sample.getSampleData ();
+                        final byte [] sample24Data = sample.getSample24Data ();
+                        sampleOut.write (sampleData);
+                        // The sm24 sub-chunk needs 1 byte for each sample data point of the smpl
+                        // sub-chunk. Therefore, 16-bit samples are filled up with zeros if there
+                        // are
+                        // 24-bit samples as well
+                        if (contains24BitSamples)
+                            sample24Out.write (sample24Data.length == 0 ? new byte [sampleData.length / 2] : sample24Data);
                     }
                 }
             }

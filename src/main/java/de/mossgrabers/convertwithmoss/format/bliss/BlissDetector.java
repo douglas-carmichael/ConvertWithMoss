@@ -59,7 +59,10 @@ import de.mossgrabers.tools.XMLUtils;
  */
 public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
 {
+    private static final String                    MOD_LFO                              = "mod_lfo";
+
     private static final String                    VALUE                                = "value";
+    private static final String                    SENSE                                = "sense";
 
     private static final String                    IDS_NOTIFY_ERR_SAMPLE_FILE_NOT_FOUND = "IDS_NOTIFY_ERR_SAMPLE_FILE_NOT_FOUND";
     private static final String                    ERR_BAD_METADATA_FILE                = "IDS_NOTIFY_ERR_BAD_METADATA_FILE";
@@ -209,8 +212,10 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
             return Optional.empty ();
         }
 
-        // 'Only' fake groups in Bliss format to support round-robin inside of groups
-        final Map<Integer, IGroup> groupsMap = new TreeMap<> ();
+        // 'Only' fake groups in Bliss format to support round-robin inside of groups. Since the
+        // key-switch is set on each zone, the zones of a group are further separated by their
+        // key-switch
+        final Map<Integer, Map<Integer, IGroup>> groupsMap = new TreeMap<> ();
 
         // Parse all zones
         final List<Element> zoneElements = XMLUtils.getChildElementsByName (zonesElement, BlissTag.ZONE);
@@ -218,11 +223,23 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
         {
             final Element zoneElement = zoneElements.get (i);
             final int resourceGroupIndex = XMLUtils.getIntegerAttribute (zoneElement, "res_group", 0);
-            final IGroup group = groupsMap.computeIfAbsent (Integer.valueOf (resourceGroupIndex), index -> new DefaultGroup ("Group " + index));
+            // The key-switch range (sw_lokey, sw_hikey) is not needed, -1 = no key-switch
+            final int keySwitch = version.supportsKeySwitches () ? XMLUtils.getIntegerAttribute (zoneElement, "sw_last", -1) : -1;
+            final Map<Integer, IGroup> keySwitchGroups = groupsMap.computeIfAbsent (Integer.valueOf (resourceGroupIndex), _ -> new TreeMap<> ());
+            IGroup group = keySwitchGroups.get (Integer.valueOf (keySwitch));
+            if (group == null)
+            {
+                group = new DefaultGroup ("Group " + resourceGroupIndex + (keySwitch < 0 ? "" : " - Keyswitch " + keySwitch));
+                group.setKeySwitch (keySwitch);
+                keySwitchGroups.put (Integer.valueOf (keySwitch), group);
+            }
             this.parseZone (sourceFile, group, zoneElement, programIndex, i, version);
         }
 
-        return Optional.of (this.createMultisampleSource (sourceFile, name, new ArrayList<> (groupsMap.values ())));
+        final List<IGroup> groups = new ArrayList<> ();
+        for (final Map<Integer, IGroup> keySwitchGroups: groupsMap.values ())
+            groups.addAll (keySwitchGroups.values ());
+        return Optional.of (this.createMultisampleSource (sourceFile, name, groups));
     }
 
 
@@ -314,12 +331,12 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
         if (ampEnvDest1 == 3 || ampEnvDest2 == 3)
         {
             cutoffEnvelopeModulator = ampEnvelopeModulator;
-            cutoffAmount = XMLUtils.getDoubleAttribute (zoneElement, ampEnvDest1 == 2 ? "amp_env_dest1amt" : "amp_env_dest2amt", 0);
+            cutoffAmount = XMLUtils.getDoubleAttribute (zoneElement, ampEnvDest1 == 3 ? "amp_env_dest1amt" : "amp_env_dest2amt", 0);
         }
         else if (modEnvDest1 == 3 || modEnvDest2 == 3)
         {
             cutoffEnvelopeModulator = modEnvelopeModulator;
-            cutoffAmount = XMLUtils.getDoubleAttribute (zoneElement, modEnvDest1 == 2 ? "mod_env_dest1amt" : "mod_env_dest2amt", 0);
+            cutoffAmount = XMLUtils.getDoubleAttribute (zoneElement, modEnvDest1 == 3 ? "mod_env_dest1amt" : "mod_env_dest2amt", 0);
         }
 
         // Read filter
@@ -370,14 +387,6 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
             }
         }
 
-        if (version.supportsKeySwitches ())
-        {
-            // IMPROVE Add if key-switches are support in CWM
-            // `sw_last`, -1, Key-switch note this zone responds to `sw_last`, -1 = disabled
-            // `sw_lokey`, -1, Key-switch range low bound (-1 = not set)
-            // `sw_hikey`, -1, Key-switch range high bound (-1 = not set)
-        }
-
         applyLfo (zone, toDestinationIndex (zoneElement.getAttribute ("mod_lfo1_dest"), version), zoneElement, 1);
         applyLfo (zone, toDestinationIndex (zoneElement.getAttribute ("mod_lfo2_dest"), version), zoneElement, 2);
 
@@ -390,33 +399,44 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
         final Optional<IFilter> filter = zone.getFilter ();
         final ILfoModulator modulator = switch (destinationIndex)
         {
-            case 1 -> zone.getAmplitudeLfoModulator ();
-            case 2 -> zone.getPitchLfoModulator ();
-            case 3 -> filter.isPresent () ? filter.get ().getCutoffLfoModulator () : null;
+            case BlissLfoAmount.DESTINATION_AMP -> zone.getAmplitudeLfoModulator ();
+            case BlissLfoAmount.DESTINATION_PITCH -> zone.getPitchLfoModulator ();
+            case BlissLfoAmount.DESTINATION_CUTOFF -> filter.isPresent () ? filter.get ().getCutoffLfoModulator () : null;
             default -> null;
         };
 
         if (modulator == null)
             return;
 
+        // The amount of the amplifier is unipolar, all others are centre-biased. The modulation
+        // wheel morphs the amount by its sense
+        final double cutoff = filter.isPresent () ? filter.get ().getCutoff () : 0;
+        final Element amountElement = XMLUtils.getChildElementByName (zoneElement, MOD_LFO + lfoIndex + "_amt");
+        final double neutral = destinationIndex == BlissLfoAmount.DESTINATION_AMP ? 0 : 0.5;
+        final double amount = amountElement == null ? neutral : XMLUtils.getDoubleAttribute (amountElement, VALUE, neutral);
+        final double sense = amountElement == null ? 0 : XMLUtils.getDoubleAttribute (amountElement, SENSE, 0);
+        final double depth = BlissLfoAmount.toDepth (destinationIndex, amount, cutoff);
+        final double modWheelDepth = BlissLfoAmount.toModWheelDepth (destinationIndex, amount, sense, cutoff);
+        if (depth == 0 && modWheelDepth == 0)
+            return;
+        modulator.setDepth (depth);
+        modulator.getDepthModWheelModulator ().setDepth (modWheelDepth);
+
         final ILfo lfo = modulator.getSource ();
+        final int lfoType = XMLUtils.getIntegerAttribute (zoneElement, MOD_LFO + lfoIndex + "_type", 0);
+        lfo.setWaveform (LFO_WAVE_FORMS.getOrDefault (Integer.valueOf (lfoType), LfoWaveform.SINE));
+        // IMPROVE In sync mode it's round(1 + x * 255) 16th notes
 
-        final int lfoType = XMLUtils.getIntegerAttribute (zoneElement, "mod_lfo" + lfoIndex + "_type", 0);
-        final LfoWaveform waveform = LFO_WAVE_FORMS.getOrDefault (Integer.valueOf (lfoType), LfoWaveform.SINE);
-        lfo.setWaveform (waveform);
+        lfo.setDelay (denormalizeLfoTime (getDoubleValueAttribute (zoneElement, MOD_LFO + lfoIndex + "_del", 0.0)));
+        final double phase = getDoubleValueAttribute (zoneElement, MOD_LFO + lfoIndex + "_phs", 1.0);
+        final boolean isKeySync = phase <= 0.99725;
+        lfo.setKeySync (isKeySync);
+        lfo.setStartPhase (isKeySync ? phase : 0.0);
+        lfo.setRate (lfoRateToFrequency (getDoubleValueAttribute (zoneElement, MOD_LFO + lfoIndex + "_rat", 0.7)));
 
-        final int lfoSync = XMLUtils.getIntegerAttribute (zoneElement, "mod_lfo" + lfoIndex + "_syn", 0);
-        lfo.setKeySync (lfoSync == 1);
-
-        // TODO
-
-        // <mod_lfo1_rat value="0.7" sense="0.5"/>
-        //
-        // | `mod_lfo1_del` | 0.0 | 0.5 | LFO 1 delay |
-        // | `mod_lfo1_phs` | 1.0 | 0.5 | LFO 1 phase |
-        // | `mod_lfo1_rat` | 0.7 | 0.5 | LFO 1 rate |
-        // | `mod_lfo1_amt` | 0.0 | 0.5 | LFO 1 amount |
-
+        // IMPROVE If clock sync for LFO is supported
+        // XMLUtils.getIntegerAttribute (zoneElement, "mod_lfo" + lfoIndex + "_syn", 0) == 1
+        // Rate is calculated in Sync mode like this: round(1 + (1 - x) * 255) 16th notes per cycle
     }
 
 
@@ -457,7 +477,7 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
             }
             try
             {
-                sampleData = createSampleData (sampleFile, this.notifier);
+                sampleData = AbstractDetector.createSampleData (sampleFile, this.notifier);
             }
             catch (final IOException ex2)
             {
@@ -494,6 +514,12 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
     }
 
 
+    private static double denormalizeLfoTime (final double normalizedValue)
+    {
+        return Math.pow (normalizedValue, 4) * 16.0;
+    }
+
+
     // 0..1 (0.0: concave (slow start, fast end), 0.5: linear, 1.0: convex (fast start, slow end))
     // -> -1..1 (logarithmic..exponential)
     private static double denormalizeSlope (final double normalizedValue)
@@ -511,11 +537,18 @@ public class BlissDetector extends AbstractDetector<MetadataSettingsUI>
 
     private static int toDestinationIndex (final String value, final Version version)
     {
-        if (value == null)
+        // The attribute is missing if the oscillator or envelope is not used
+        if (value == null || value.isBlank ())
             return 0;
         if (version.supportsIntegerDestinations ())
             return Integer.parseInt (value);
         return (int) Math.floor (Float.parseFloat (value) * 14.0);
+    }
+
+
+    private static double lfoRateToFrequency (final double x)
+    {
+        return 220.5 * Math.pow (2, -14 * (1 - x));
     }
 
 

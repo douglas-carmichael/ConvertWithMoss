@@ -160,6 +160,35 @@ public abstract class AbstractZone
 
 
     /**
+     * Set the value of a signed generator of the zone. Replaces the value if the generator is
+     * already present. Converts the integer to the generator signed integer format.
+     *
+     * @param generator The ID of the generator
+     * @param value The value
+     */
+    public void setSignedGenerator (final int generator, final int value)
+    {
+        final Integer generatorID = Integer.valueOf (generator);
+        if (!this.generators.containsKey (generatorID))
+            this.generatorOrder.add (generatorID);
+        this.generators.put (generatorID, Integer.valueOf (MathUtils.toSignedComplement (value)));
+    }
+
+
+    /**
+     * Remove a generator from the zone, if present.
+     *
+     * @param generator The ID of the generator
+     */
+    public void removeGenerator (final int generator)
+    {
+        final Integer generatorID = Integer.valueOf (generator);
+        this.generators.remove (generatorID);
+        this.generatorOrder.remove (generatorID);
+    }
+
+
+    /**
      * Add a generator with a combined value to the zone.
      *
      * @param generator The ID of the generator
@@ -237,16 +266,16 @@ public abstract class AbstractZone
 
 
     /**
-     * Get a specific modulator if present.
+     * Get the modulators with a specific general controller (e.g. velocity) as the source.
      *
-     * @param modulatorID The ID of the modulator to get
+     * @param modulatorID The ID of the general controller
      * @return The result
      */
     public List<Sf2Modulator> getModulators (final Integer modulatorID)
     {
         final List<Sf2Modulator> result = new ArrayList<> ();
         for (final Sf2Modulator modulator: this.modulators)
-            if (modulator.getControllerSource () == modulatorID.intValue ())
+            if (modulator.isGeneralController (modulatorID.intValue ()))
                 result.add (modulator);
         return result;
     }

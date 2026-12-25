@@ -18,6 +18,50 @@ public class DirectWaveTag
 {
     /** The magic bytes at the start of a DWP file. */
     protected static final byte []  MAGIC                   = "DwPr".getBytes ();
+    /** The magic bytes at the start of a DWB file (a bank of programs). */
+    protected static final byte []  BANK_MAGIC              = "DwBk".getBytes ();
+
+    /**
+     * The length of the file header which is shared by programs and banks. It is followed by the
+     * blocks of the file: a program file contains one program block, a bank file the bank settings,
+     * the 16 channel blocks and the 128 program blocks.
+     */
+    public static final int         HEADER_SIZE             = 0x24;
+    /**
+     * The tag of a program block. Its payload is the content of a DWP file starting at offset 0x30,
+     * i.e. the remainder of the preamble followed by the program blocks.
+     */
+    public static final int         TAG_PROGRAM             = 0x0001;
+    /** The tag of the bank settings block. */
+    public static final int         TAG_BANK_SETTINGS       = 0x0206;
+    /** The tag of the 16 channel blocks of a bank. */
+    public static final int         TAG_BANK_CHANNEL        = 0x0005;
+    /** The number of MIDI channels of a bank. */
+    public static final int         NUMBER_OF_CHANNELS      = 16;
+    /** The offset of the index of the program slot in the payload of a program block. */
+    public static final int         PROGRAM_SLOT_OFFSET     = 0x0C;
+    /** The name of an empty program slot. */
+    public static final String      EMPTY_PROGRAM_NAME      = "---";
+    /** The offset of the index of the program slot played by the channel in a channel block. */
+    public static final int         CHANNEL_PROGRAM_OFFSET  = 520;
+    /** The offset of the mute flag of the channel (byte, not 0 = muted) in a channel block. */
+    public static final int         CHANNEL_MUTE_OFFSET     = 524;
+    /** The offset of the solo flag of the channel (byte, not 0 = soloed) in a channel block. */
+    public static final int         CHANNEL_SOLO_OFFSET     = 525;
+    /** The offset of the pitch-bend range in cents (signed int, -999..999) in a channel block. */
+    public static final int         CHANNEL_PB_RANGE_OFFSET = 532;
+    /** The offset of the volume of the channel (float, 0..1) in a channel block. */
+    public static final int         CHANNEL_VOLUME_OFFSET   = 572;
+    /** The offset of the panning of the channel (float, 0..1, 0.5 is center) in a channel block. */
+    public static final int         CHANNEL_PANNING_OFFSET  = 576;
+    /** The offset of the expression of the channel (float, 0..1, default 1) in a channel block. */
+    public static final int         CHANNEL_EXPRESS_OFFSET  = 580;
+    /** The limit of the pitch-bend range of a channel in cents. */
+    public static final int         CHANNEL_PB_RANGE_MAX    = 999;
+    /** The default pitch-bend range of a channel in cents. */
+    public static final int         DEFAULT_PB_RANGE        = 200;
+    /** The default volume of a channel, which is the MIDI channel volume 100 of 127. */
+    public static final double      CHANNEL_DEFAULT_VOLUME  = 100.0 / 127.0;
 
     /** The length of the fixed header before the block stream starts (versions 0x25 and 0x26). */
     public static final int         PREAMBLE_SIZE           = 0x5A;
@@ -28,7 +72,8 @@ public class DirectWaveTag
 
     /**
      * The offset of the size field in the preamble. It contains the file size minus 48 (= the size
-     * of everything following the first 48 bytes).
+     * of everything following the first 48 bytes), which is the payload length of the program block
+     * that starts at {@link #HEADER_SIZE}.
      */
     public static final int         PREAMBLE_SIZE_OFFSET    = 0x28;
 
@@ -132,6 +177,8 @@ public class DirectWaveTag
     /** The offset of the modulation amount (a float) in a modulation matrix slot. */
     public static final int         MODULATION_AMOUNT       = 4;
 
+    /** The modulation source value of Zone Env 1, Zone Env 2 follows. */
+    public static final int         MODULATION_SOURCE_ENV1  = 9;
     /** The modulation source value of Zone LFO 1. */
     public static final int         MODULATION_SOURCE_LFO1  = 11;
     /** The modulation source value of Zone LFO 2. */
@@ -140,6 +187,24 @@ public class DirectWaveTag
     public static final int         MODULATION_TARGET_PITCH = 1;
     /** The modulation target value of the gain of the voice. */
     public static final int         MODULATION_TARGET_GAIN  = 2;
+    /** The modulation target value of the cutoff of the first filter (Fl1 Cutoff). */
+    public static final int         MODULATION_TARGET_FL1   = 7;
+    /** The modulation source value of the modulation wheel. */
+    public static final int         MODULATION_SOURCE_WHEEL = 3;
+    /**
+     * The modulation target value of the amount of the first matrix slot (Mod Amt P1-1); the
+     * amounts of the other 15 slots follow in the order of the slots. The modulation is added to
+     * the amount of the slot, see MODULATION_AMOUNT_RANGE. In FL Studio the modulation wheel only
+     * reaches the plug-in when CC1 is linked to 'Omni - Mod Wheel (Wrapper)'.
+     */
+    public static final int         MODULATION_TARGET_SLOT  = 32;
+    /**
+     * The amount which a modulation of the amount of a slot (Mod Amt) adds at its full strength:
+     * the strength of the modulating slot (which follows the cube law as well) times this value is
+     * added to the amount of the modulated slot. Measured with the modulation wheel fully up on a
+     * vibrato slot; e.g. a wheel slot at 0.75 (strength 0.125) moves the amount 0.5 to 0.5625.
+     */
+    public static final double      MODULATION_AMOUNT_RANGE = 0.5;
 
     /**
      * The modulation amount is bipolar: this value is no modulation at all, the distance from it is
@@ -155,11 +220,24 @@ public class DirectWaveTag
      */
     public static final double      PITCH_MODULATION_RANGE  = 2400.0;
 
+    /**
+     * The cutoff modulation in cent at the full modulation strength. Measured with a square LFO on
+     * a resonant low-pass filter at four amounts (0.25, 0.7, 0.75, 0.8): the cutoff moves
+     * symmetrically by 10.6 to 10.9 octaves times the strength.
+     */
+    public static final double      CUTOFF_MODULATION_RANGE = 12800.0;
+
     /** The magic bytes of a FLAC stream. */
     protected static final byte []  FLAC_MAGIC              = "fLaC".getBytes ();
 
-    /** The tag of the 8 byte parameter block inside of a sample container. */
+    /** The tag of the 8 byte parameter block (incl. the tuning) inside of a sample container. */
     public static final int         TAG_BLOCK_01F8          = 0x01F8;
+    /** The offset of the semi-tones of the zone tuning (a signed byte) in the 0x01F8 block. */
+    public static final int         PARAMETERS_SEMI_TONES   = 4;
+    /** The offset of the fine tuning of the zone in cents (a signed byte) in the 0x01F8 block. */
+    public static final int         PARAMETERS_FINE_TUNE    = 5;
+    /** The offset of the key tracking in percent (an unsigned byte) in the 0x01F8 block. */
+    public static final int         PARAMETERS_KEY_TRACKING = 6;
     /** The tag of the 14 byte zeroed block inside of a sample container. */
     public static final int         TAG_BLOCK_01F9          = 0x01F9;
     /** The tag of the 48 byte parameter block inside of a sample container. */
@@ -205,8 +283,13 @@ public class DirectWaveTag
     public static final int         TAG_BLOCK_0200          = 0x0200;
     /** The fourth of the four 9 byte zeroed blocks inside of a sample container. */
     public static final int         TAG_BLOCK_0201          = 0x0201;
-    /** The tag of the two 16 byte zeroed blocks inside of a sample container. */
-    public static final int         TAG_BLOCK_0202          = 0x0202;
+    /**
+     * The tag of the two zone envelope blocks (Zone Env 1 and Zone Env 2) inside of a sample
+     * container: 4 floats, the attack, decay, sustain and release knob positions like the amplitude
+     * envelope. A zone envelope does nothing on its own, it has to be routed to a target in the
+     * modulation matrix.
+     */
+    public static final int         TAG_ZONE_ENVELOPE       = 0x0202;
     /**
      * The tag of the two LFO blocks (Zone LFO 1 and Zone LFO 2) inside of a sample container:
      * <code>u32 waveform, f32 rate, 3 unknown floats</code>. An LFO does nothing on its own, it has
@@ -341,6 +424,22 @@ public class DirectWaveTag
      * factory files.
      */
     protected static final byte []  TEMPLATE_CONTAINER      = HEX.parseHex ("f40100001900000000000000190c1a007f000000000000803f0000003f0000000000020000f50100000e000000000000004c656164202d20416c6f6e652030f60100002400000000000000473a5c355c4c656164202d20416c6f6e655c4c656164202d20416c6f6e6520302e776176f70100002800000000000000006c050000000000020000004000000000442c4702000000a3100400486b05000000000020000000f801000008000000000000000000003f00006400f90100000e000000000000000000000000000000000000000000fa01000030000000000000000000000000000000000000000000803f0000000000000000000000000000000000000000000000000000000000000000fb01000014000000000000000000000050237e3f000000000000000000000000fb01000014000000000000000000000000000000000000000000000000000000fc01000002000000000000000000fd0100001000000000000000c976be3dae47a13ef8fb7d3f295c0f3ffe0100000900000000000000000000000000000000ff01000009000000000000000000000000000000000002000009000000000000000000000000000000000102000009000000000000000000000000000000000202000010000000000000000000000000000000f8fb7d3f6f15d53e0202000010000000000000000000000000000000f8fb7d3f6f15d53e030200001400000000000000020000006e12833a000000000000000000000000030200001400000000000000020000006e12833a000000000000000000000000040200000800000000000000020002000000003f040200000800000000000000040001002549123f04020000080000000000000000000000000000000402000008000000000000000000000000000000040200000800000000000000000000000000000004020000080000000000000000000000000000000402000008000000000000000000000000000000040200000800000000000000000000000000000004020000080000000000000000000000000000000402000008000000000000000000000000000000040200000800000000000000000000000000000004020000080000000000000000000000000000000402000008000000000000000000000000000000040200000800000000000000000000000000000004020000080000000000000000000000000000000402000008000000000000000000000000000000040000000000000000000000");
+
+    /**
+     * The header of a bank, taken from a DWB file written by DirectWave (version 0x26). Apart from
+     * the magic it is identical to the header of the DWP file shipped with it.
+     */
+    protected static final byte []  TEMPLATE_BANK_HEADER    = HEX.parseHex ("4477426b2600000006000000100000000000000013000000000000000000000000000000");
+
+    /** The payload of the bank settings block (meaning unknown), taken from the same bank. */
+    protected static final byte []  TEMPLATE_BANK_SETTINGS  = HEX.parseHex ("01000000000001");
+
+    /**
+     * The payload of a channel block, taken from an unused channel of the same bank. The MIDI
+     * channel (offset 0) and the program slot ({@link #CHANNEL_PROGRAM_OFFSET}) are zeroed, the
+     * volume and panning contain the defaults (100/127 and center) and need to be patched.
+     */
+    protected static final byte []  TEMPLATE_BANK_CHANNEL   = HEX.parseHex ("000000003c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c80000000000000000000000000000000000000000000000000000000000000000000000000000002693493f0000003f0000803f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
 
 
     /**

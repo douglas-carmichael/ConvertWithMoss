@@ -764,9 +764,26 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
 
     protected IMultisampleSource createMultisampleSource (final File sourceFile, final String multisampleSourceName, final List<IGroup> groups, final String metadataDescription)
     {
+        return this.createMultisampleSource (sourceFile, multisampleSourceName, groups, metadataDescription, Collections.emptySet ());
+    }
+
+
+    /**
+     * Create a multi-sample source and detect its metadata.
+     *
+     * @param sourceFile The source file
+     * @param multisampleSourceName The name of the multi-sample source
+     * @param groups The groups of the multi-sample source
+     * @param metadataDescription The description of the metadata
+     * @param ignoredZoneNames Names of zones which are not used to detect the metadata, e.g. names
+     *            which the detector created for zones without a name in the source format
+     * @return The multi-sample source
+     */
+    protected IMultisampleSource createMultisampleSource (final File sourceFile, final String multisampleSourceName, final List<IGroup> groups, final String metadataDescription, final Set<String> ignoredZoneNames)
+    {
         final String n = this.settingsConfiguration instanceof final MetadataSettingsUI metadataSettings && metadataSettings.isPreferFolderName () ? this.sourceFolder.getName () : multisampleSourceName;
         final String [] parts = AudioFileUtils.createPathParts (sourceFile.getParentFile (), this.sourceFolder, n);
-        return this.createMultisampleSource (sourceFile, parts, multisampleSourceName, groups, metadataDescription);
+        return this.createMultisampleSource (sourceFile, parts, multisampleSourceName, groups, metadataDescription, ignoredZoneNames);
     }
 
 
@@ -778,7 +795,25 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
 
     protected IMultisampleSource createMultisampleSource (final File sourceFile, final String [] parts, final String multisampleSourceName, final List<IGroup> groups, final String metadataDescription)
     {
-        final IMultisampleSource multisampleSource = createMultisampleSource (this.settingsConfiguration instanceof final MetadataSettingsUI metadataSettings ? metadataSettings : null, sourceFile, parts, multisampleSourceName, groups, metadataDescription);
+        return this.createMultisampleSource (sourceFile, parts, multisampleSourceName, groups, metadataDescription, Collections.emptySet ());
+    }
+
+
+    /**
+     * Create a multi-sample source and detect its metadata.
+     *
+     * @param sourceFile The source file
+     * @param parts The path parts
+     * @param multisampleSourceName The name of the multi-sample source
+     * @param groups The groups of the multi-sample source
+     * @param metadataDescription The description of the metadata
+     * @param ignoredZoneNames Names of zones which are not used to detect the metadata, e.g. names
+     *            which the detector created for zones without a name in the source format
+     * @return The multi-sample source
+     */
+    protected IMultisampleSource createMultisampleSource (final File sourceFile, final String [] parts, final String multisampleSourceName, final List<IGroup> groups, final String metadataDescription, final Set<String> ignoredZoneNames)
+    {
+        final IMultisampleSource multisampleSource = createMultisampleSource (this.settingsConfiguration instanceof final MetadataSettingsUI metadataSettings ? metadataSettings : null, sourceFile, parts, multisampleSourceName, groups, metadataDescription, ignoredZoneNames);
         // A package folder is not reproduced by the folder structure of the output; its name is
         // only used for the detection of the metadata like any folder name
         multisampleSource.setSubPath (this.removePackageFolders (parts));
@@ -828,6 +863,25 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
 
     protected static IMultisampleSource createMultisampleSource (final IMetadataConfig configuration, final File sourceFile, final String [] parts, final String multisampleSourceName, final List<IGroup> groups, final String metadataDescription)
     {
+        return createMultisampleSource (configuration, sourceFile, parts, multisampleSourceName, groups, metadataDescription, Collections.emptySet ());
+    }
+
+
+    /**
+     * Create a multi-sample source and detect its metadata.
+     *
+     * @param configuration The metadata configuration
+     * @param sourceFile The source file
+     * @param parts The path parts
+     * @param multisampleSourceName The name of the multi-sample source
+     * @param groups The groups of the multi-sample source
+     * @param metadataDescription The description of the metadata
+     * @param ignoredZoneNames Names of zones which are not used to detect the metadata, e.g. names
+     *            which the detector created for zones without a name in the source format
+     * @return The multi-sample source
+     */
+    protected static IMultisampleSource createMultisampleSource (final IMetadataConfig configuration, final File sourceFile, final String [] parts, final String multisampleSourceName, final List<IGroup> groups, final String metadataDescription, final Set<String> ignoredZoneNames)
+    {
         final IMultisampleSource multisampleSource = new DefaultMultisampleSource (sourceFile, parts, multisampleSourceName);
         multisampleSource.setGroups (groups);
 
@@ -854,7 +908,8 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
             {
                 addNameTokens (tokens, group.getName ());
                 for (final ISampleZone zone: group.getSampleZones ())
-                    addNameTokens (tokens, zone.getName ());
+                    if (!ignoredZoneNames.contains (zone.getName ()))
+                        addNameTokens (tokens, zone.getName ());
             }
 
             metadata.detectMetadata (configuration, tokens.toArray (new String [tokens.size ()]), null);
@@ -891,7 +946,7 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
      */
     protected ISampleZone createSampleZone (final File sampleFile) throws IOException
     {
-        return new DefaultSampleZone (FileUtils.getNameWithoutType (sampleFile), createSampleData (sampleFile, this.notifier));
+        return new DefaultSampleZone (FileUtils.getNameWithoutType (sampleFile), AbstractDetector.createSampleData (sampleFile, this.notifier));
     }
 
 
@@ -986,7 +1041,7 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
                 final AiffFile aiffFile = new AiffFile (sampleFile);
                 final AiffCommonChunk commonChunk = aiffFile.getCommonChunk ();
                 if (commonChunk != null && !commonChunk.isPCM ())
-                    throw new IOException (Functions.getMessage ("IDS_ERR_COMPRESSED_AIFF_FILE", sampleFile.getName (), commonChunk.getCompressionName (), commonChunk.getCompressionType ()));
+                    throw new IOException (commonChunk.createNotPCMMessage (sampleFile.getName ()));
 
                 return new AiffFileSampleData (sampleFile);
             }
@@ -1178,9 +1233,17 @@ public abstract class AbstractDetector<T extends ICoreTaskSettings> extends Abst
      */
     public static File findFile (final INotifier notifier, final File folder, final File previousFolder, final String fileName, final int levels, final String fileType)
     {
-        final File localFile = findLocalFile (notifier, folder, previousFolder, fileName, levels, fileType);
+        File localFile = findLocalFile (notifier, folder, previousFolder, fileName, levels, fileType);
         if (localFile.exists ())
             return localFile;
+
+        // Workaround for filenames with quotes which got replace with a dash on Windows
+        if (fileName.contains ("\""))
+        {
+            localFile = findLocalFile (notifier, folder, previousFolder, fileName.replace ('"', '_'), levels, fileType);
+            if (localFile.exists ())
+                return localFile;
+        }
 
         // The optimized method below does not search downwards in the start directory, therefore,
         // do this first

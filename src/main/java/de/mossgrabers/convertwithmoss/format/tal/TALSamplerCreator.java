@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.DoubleUnaryOperator;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -21,12 +22,16 @@ import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.algorithm.MathUtils;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractCreator;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractWavCreator;
+import de.mossgrabers.convertwithmoss.core.creator.SampleFileFormat;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ILfoModulator;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultGroup;
 import de.mossgrabers.convertwithmoss.core.settings.WavChunkSettingsUI;
@@ -48,7 +53,7 @@ public class TALSamplerCreator extends AbstractWavCreator<WavChunkSettingsUI>
      */
     public TALSamplerCreator (final INotifier notifier)
     {
-        super ("TAL Sampler", "TALSampler", notifier, new WavChunkSettingsUI ("TALSampler", true, false, false, false));
+        super ("TAL Sampler", "TALSampler", notifier, new WavChunkSettingsUI ("TALSampler", true, false, false, false, SampleFileFormat.WAV, SampleFileFormat.AIFF, SampleFileFormat.FLAC));
     }
 
 
@@ -154,7 +159,7 @@ public class TALSamplerCreator extends AbstractWavCreator<WavChunkSettingsUI>
             // No group name and trigger types
 
             for (final ISampleZone sample: group.getSampleZones ())
-                createSample (document, folderName, programElement, groupCounter, multisamplesElement, sample, gainAboveDB);
+                createSample (document, folderName, programElement, groupCounter, multisamplesElement, sample, gainAboveDB, this.getSampleFileEnding ());
 
             groupCounter++;
             if (groupCounter == 4)
@@ -178,14 +183,15 @@ public class TALSamplerCreator extends AbstractWavCreator<WavChunkSettingsUI>
      * @param zone Where to get the sample info from
      * @param gainAboveDB The part of the gain which the main volume and the volume of the layer
      *            carry, in dB
+     * @param fileEnding The file ending of the sample files
      */
-    private static void createSample (final Document document, final String folderName, final Element programElement, final int groupCounter, final Element groupElement, final ISampleZone zone, final double gainAboveDB)
+    private static void createSample (final Document document, final String folderName, final Element programElement, final int groupCounter, final Element groupElement, final ISampleZone zone, final double gainAboveDB, final String fileEnding)
     {
         // -----------------------------------------------------------
         // Sample element and attributes
 
         final Element sampleElement = XMLUtils.addElement (document, groupElement, TALSamplerTag.MULTISAMPLE);
-        sampleElement.setAttribute (TALSamplerTag.MULTISAMPLE_URL, AbstractCreator.formatFileName (folderName, zone.getName () + ".wav"));
+        sampleElement.setAttribute (TALSamplerTag.MULTISAMPLE_URL, AbstractCreator.formatFileName (folderName, zone.getName () + fileEnding));
 
         // Always write the volume: a missing attribute is not read back as 0dB
         XMLUtils.setDoubleAttribute (sampleElement, TALSamplerTag.VOLUME, TALSamplerConstants.dbToZoneVolume (zone.getGain () - gainAboveDB), 6);
@@ -400,12 +406,64 @@ public class TALSamplerCreator extends AbstractWavCreator<WavChunkSettingsUI>
             modulators.add (new TALSamplerModulator (TALSamplerModulator.SOURCE_ID_ENV3, TALSamplerModulator.DEST_ID_MASTER_TUNE, pitchModDepth));
         }
 
+        // -----------------------------------------------------------
+        // LFOs
+
+        final double mainVolume = XMLUtils.getDoubleAttribute (programElement, TALSamplerTag.VOLUME, 0.5);
+        addLfo (programElement, modulators, zone.getPitchLfoModulator (), 1, TALSamplerModulator.DEST_ID_MASTER_TUNE, depth -> depth * IEnvelope.MAX_ENVELOPE_DEPTH / TALSamplerConstants.TUNE_RANGE_CENTS);
+        addLfo (programElement, modulators, zone.getAmplitudeLfoModulator (), 2, TALSamplerModulator.DEST_ID_MASTER_VOLUME, depth -> TALSamplerConstants.dbToVolumeAmount (mainVolume, depth * ILfoModulator.MAX_VOLUME_DEPTH));
+        if (optFilter.isPresent ())
+            addLfo (programElement, modulators, optFilter.get ().getCutoffLfoModulator (), 3, TALSamplerModulator.DEST_ID_CUTOFF, depth -> depth * IEnvelope.MAX_ENVELOPE_DEPTH / TALSamplerConstants.CUTOFF_RANGE);
+
         // Create modulator matrix
         while (modulators.size () != 10)
             modulators.add (new TALSamplerModulator ());
         final Element modMatrixElement = XMLUtils.addElement (document, programElement, TALSamplerTag.MOD_MATRIX);
         for (final TALSamplerModulator modulator: modulators)
             modulator.createModElements (document, modMatrixElement);
+    }
+
+
+    /**
+     * Add the entry of the modulation matrix for an active LFO modulator and set the attributes of
+     * the LFO. The modulation wheel controls the depth with a further entry which modulates the
+     * amount of the LFO entry ('Matrix n'): its amount is added to the normalized amount of the
+     * entry. Tempo synchronization is not used.
+     *
+     * @param programElement The program element
+     * @param modulators The entries of the modulation matrix to add to
+     * @param modulator The LFO modulator
+     * @param lfoNumber The number of the LFO to use, 1 to 3
+     * @param destination The ID of the destination
+     * @param toDisplayAmount Converts a depth of the model into the displayed amount of an entry
+     */
+    private static void addLfo (final Element programElement, final List<TALSamplerModulator> modulators, final ILfoModulator modulator, final int lfoNumber, final int destination, final DoubleUnaryOperator toDisplayAmount)
+    {
+        if (!modulator.isActive ())
+            return;
+
+        final ILfo lfo = modulator.getSource ();
+        final LfoWaveform waveform = lfo.getWaveform ();
+        // There is no falling saw-tooth, a rising one with an inverted depth is identical
+        final double polarity = waveform == LfoWaveform.SAWTOOTH_DOWN ? -1.0 : 1.0;
+        final double depth = modulator.getDepth () * polarity;
+        final double wheelDepth = modulator.getDepthModWheelModulator ().getDepth () * polarity;
+
+        final double amount = Math.clamp (toDisplayAmount.applyAsDouble (depth), -1.0, 1.0);
+        final int entryIndex = modulators.size ();
+        modulators.add (TALSamplerModulator.fromDisplayAmount (TALSamplerModulator.SOURCE_ID_LFO1 + lfoNumber - 1, destination, amount));
+        if (wheelDepth != 0)
+        {
+            final double wheelAmount = Math.clamp (toDisplayAmount.applyAsDouble (depth + wheelDepth), -1.0, 1.0);
+            final double normalizedDifference = (Math.cbrt (wheelAmount) - Math.cbrt (amount)) / 2.0;
+            modulators.add (TALSamplerModulator.fromDisplayAmount (TALSamplerModulator.SOURCE_ID_MOD_WHEEL, TALSamplerModulator.DEST_ID_MATRIX_AMOUNT + entryIndex, normalizedDifference));
+        }
+
+        final String number = Integer.toString (lfoNumber);
+        XMLUtils.setDoubleAttribute (programElement, TALSamplerTag.LFO_RATE + number, TALSamplerConstants.hertzToLfoRate (lfo.getRate ()), 6);
+        XMLUtils.setDoubleAttribute (programElement, TALSamplerTag.LFO_WAVEFORM + number, TALSamplerConstants.getLfoWaveformValue (waveform), 1);
+        programElement.setAttribute (TALSamplerTag.LFO_TRIGGER + number, lfo.isKeySync () ? "1.0" : "0.0");
+        programElement.setAttribute (TALSamplerTag.LFO_SYNC + number, "0.0");
     }
 
 

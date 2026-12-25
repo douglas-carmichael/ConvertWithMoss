@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeSet;
 import java.util.UUID;
 
 import javax.xml.XMLConstants;
@@ -30,15 +31,19 @@ import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractCreator;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractWavCreator;
+import de.mossgrabers.convertwithmoss.core.creator.SampleFileFormat;
 import de.mossgrabers.convertwithmoss.core.detector.DefaultInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.detector.DefaultPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ILfoModulator;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
 import de.mossgrabers.convertwithmoss.core.settings.WavChunkSettingsUI;
@@ -59,6 +64,8 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
 
     private static final String                  CREATED_BY_VERSION    = "30601";
     private static final String                  FILTER_1_FREQ         = "Filter 1 Freq";
+    private static final String                  TAG_PITCH             = "Pitch";
+    private static final double                  DEFAULT_LFO_RATE      = 5.0;
     private static final String                  IDS_NOTIFY_STORING    = "IDS_NOTIFY_STORING";
 
     private static final String                  ICON_CLARINET         = "clarinet";
@@ -252,13 +259,21 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
      */
     public TX16WxCreator (final INotifier notifier)
     {
-        super ("CWITEC TX16Wx", "TX16Wx", notifier, new WavChunkSettingsUI ("TX16Wx"));
+        super ("CWITEC TX16Wx", "TX16Wx", notifier, new WavChunkSettingsUI ("TX16Wx", false, false, false, false, SampleFileFormat.WAV, SampleFileFormat.AIFF, SampleFileFormat.FLAC));
     }
 
 
     /** {@inheritDoc} */
     @Override
     public boolean supportsPresetLibraries ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsKeySwitches ()
     {
         return true;
     }
@@ -441,7 +456,7 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
                 for (final ISampleZone zone: group.getSampleZones ())
                 {
                     final Element waveElement = XMLUtils.addElement (document, bankElement, TX16WxTag.SAMPLE);
-                    waveElement.setAttribute (TX16WxTag.PATH, AbstractCreator.formatFileName (relativeFolderName, zone.getName () + ".wav"));
+                    waveElement.setAttribute (TX16WxTag.PATH, AbstractCreator.formatFileName (relativeFolderName, zone.getName () + this.getSampleFileEnding ()));
                 }
         }
         for (int i = 0; i < instrumentSources.size (); i++)
@@ -496,6 +511,8 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
         programElement.setAttribute (XMLNS_XSI, XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI);
 
         final List<IGroup> groups = multisampleSource.getNonEmptyGroups (true);
+        final TreeSet<Integer> keySwitches = multisampleSource.getKeySwitches ();
+        final int defaultKeySwitch = multisampleSource.findDefaultKeySwitch ();
         final List<Element> groupElements = new ArrayList<> ();
         final List<Element> soundshapeElements = new ArrayList<> ();
         // The wave IDs must be unique across the whole program and not only within one group
@@ -528,11 +545,15 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
 
             for (final ISampleZone zone: zones)
             {
-                createSample (document, folderName, programElement, groupElement, zone, waveID);
+                createSample (document, folderName, programElement, groupElement, zone, waveID, this.getSampleFileEnding ());
                 waveID++;
             }
 
             addGroupModulationAttributes (document, soundshapeElement, zones);
+
+            final int keySwitch = group.getKeySwitch ();
+            if (keySwitch >= 0)
+                addKeySwitcher (document, groupElement, keySwitch, keySwitches, defaultKeySwitch);
         }
 
         final Element globalBoundsElement = XMLUtils.addElement (document, programElement, TX16WxTag.BOUNDS);
@@ -547,6 +568,31 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
             programElement.appendChild (groupElement);
 
         return this.createXMLString (document);
+    }
+
+
+    /**
+     * Add a switcher to a group which plays the group if the given key-switch was the last key
+     * pressed in the key-switch range (a latched key-switch). The key-switch range covers all
+     * key-switches. Group switching requires TX16Wx Professional.
+     *
+     * @param document The XML document
+     * @param groupElement The XML group element to which to add the switcher
+     * @param keySwitch The MIDI note of the key-switch of the group
+     * @param keySwitches All key-switches of the multi-sample
+     * @param defaultKeySwitch The key-switch which is active before any key-switch was pressed
+     */
+    private static void addKeySwitcher (final Document document, final Element groupElement, final int keySwitch, final TreeSet<Integer> keySwitches, final int defaultKeySwitch)
+    {
+        final Element switcherElement = XMLUtils.addElement (document, groupElement, TX16WxTag.SWITCHER);
+        XMLUtils.setIntegerAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_LO, keySwitches.first ().intValue ());
+        XMLUtils.setIntegerAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_HI, keySwitches.last ().intValue ());
+        // Set both the single key and the range of 'last' keys since it is not documented which
+        // one is used by TX16Wx
+        XMLUtils.setIntegerAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_LAST, keySwitch);
+        XMLUtils.setIntegerAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_LO_LAST, keySwitch);
+        XMLUtils.setIntegerAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_HI_LAST, keySwitch);
+        XMLUtils.setIntegerAttribute (switcherElement, TX16WxTag.SWITCHER_KEY_DEFAULT, defaultKeySwitch);
     }
 
 
@@ -575,6 +621,7 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
         performanceElement.setAttribute (XMLNS_TX, "http://www.tx16wx.com/3.0/performance");
         performanceElement.setAttribute (XMLNS_XSI, XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI);
 
+        final boolean hasSoloedInstrument = acceptedInstrumentSources.stream ().anyMatch (IInstrumentSource::isSolo);
         for (int i = 0; i < programFiles.size (); i++)
         {
             final Element slotElement = XMLUtils.addElement (document, performanceElement, TX16WxTag.SLOT);
@@ -587,6 +634,14 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
                 midiChannel = 15;
             slotElement.setAttribute (TX16WxTag.MIDI_CHANNEL, midiChannel == IInstrumentSource.MIDI_CHANNEL_OMNI ? "Omni" : Integer.toString (midiChannel + 1));
             slotElement.setAttribute (TX16WxTag.OUTPUT, "Out 1");
+
+            // If a slot is soloed, TX16Wx marks all other slots which are not muted with 'by-solo'
+            if (instrumentSource.isMute ())
+                slotElement.setAttribute (TX16WxTag.SLOT_MUTE, "true");
+            else if (hasSoloedInstrument && !instrumentSource.isSolo ())
+                slotElement.setAttribute (TX16WxTag.SLOT_MUTE, "by-solo");
+            if (instrumentSource.isSolo ())
+                slotElement.setAttribute (TX16WxTag.SLOT_SOLO, "true");
 
             final Element volumeElement = XMLUtils.addElement (document, slotElement, TX16WxTag.SLOT_VOLUME);
             volumeElement.setAttribute (TX16WxTag.VALUE, String.format (Locale.US, "%.2f dB", Double.valueOf (instrumentSource.getGain ())));
@@ -611,8 +666,9 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
      * @param groupElement The element where to add the sample information
      * @param zone Where to get the sample info from
      * @param zoneIndex The index of the zone
+     * @param fileEnding The file ending of the sample files
      */
-    private static void createSample (final Document document, final String folderName, final Element programElement, final Element groupElement, final ISampleZone zone, final int zoneIndex)
+    private static void createSample (final Document document, final String folderName, final Element programElement, final Element groupElement, final ISampleZone zone, final int zoneIndex, final String fileEnding)
     {
         final int keyLow = zone.getKeyLow ();
         final int keyHigh = zone.getKeyHigh ();
@@ -625,7 +681,7 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
 
         // The wave description
         final Element waveElement = XMLUtils.addElement (document, programElement, TX16WxTag.SAMPLE);
-        waveElement.setAttribute (TX16WxTag.PATH, AbstractCreator.formatFileName (folderName, zone.getName () + ".wav"));
+        waveElement.setAttribute (TX16WxTag.PATH, AbstractCreator.formatFileName (folderName, zone.getName () + fileEnding));
         XMLUtils.setIntegerAttribute (waveElement, TX16WxTag.SAMPLE_ID, zoneIndex);
         XMLUtils.setIntegerAttribute (waveElement, TX16WxTag.START, Math.max (0, zone.getStart ()));
         final int stop = zone.getStop ();
@@ -744,7 +800,7 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
             // Pitch-bend
             int pitchbend = Math.abs (zone.getBendUp ());
             pitchbend = pitchbend <= 0 ? 200 : pitchbend;
-            addModulationEntry (document, modulationElement, "Pitchbend", "Pitch", pitchbend + "Ct");
+            addModulationEntry (document, modulationElement, "Pitchbend", TAG_PITCH, pitchbend + "Ct");
 
             // -----------------------------------------------------------
             // Filter
@@ -818,8 +874,13 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
                 XMLUtils.setDoubleAttribute (envElement, TX16WxTag.ENV_SHAPE1, pitchEnvelope.getAttackSlope (), 6);
                 XMLUtils.setDoubleAttribute (envElement, TX16WxTag.ENV_SHAPE2, pitchEnvelope.getDecaySlope (), 6);
                 XMLUtils.setDoubleAttribute (envElement, TX16WxTag.ENV_SHAPE3, pitchEnvelope.getReleaseSlope (), 6);
-                addModulationEntry (document, modulationElement, "ENV2", "Pitch", (int) Math.round (pitchModDepth * IEnvelope.MAX_ENVELOPE_DEPTH) + "Ct");
+                addModulationEntry (document, modulationElement, "ENV2", TAG_PITCH, (int) Math.round (pitchModDepth * IEnvelope.MAX_ENVELOPE_DEPTH) + "Ct");
             }
+
+            // -----------------------------------------------------------
+            // LFOs
+
+            writeLfos (document, soundshapeElement, modulationElement, zone);
         }
 
         // Needs to be added here to fulfill the required order
@@ -829,7 +890,136 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
     }
 
 
-    private static void addModulationEntry (final Document document, final Element modulationElement, final String source, final String destination, final String amount)
+    /**
+     * Write the LFO modulators of the pitch, the volume and the filter cutoff as modulation entries
+     * from the two LFOs and add the LFO elements. Modulators with the same LFO settings share an
+     * LFO; if more than two different LFOs are needed, the further modulators use LFO 1. The
+     * modulation wheel is written as the via source of an entry, which scales the modulation
+     * between the amount (wheel down) and the via amount (wheel up).
+     *
+     * @param document The XML document
+     * @param soundshapeElement The sound shape element to which to add the LFO elements
+     * @param modulationElement The modulation element to which to add the entries
+     * @param zone The zone from which to take the LFO modulators
+     */
+    private static void writeLfos (final Document document, final Element soundshapeElement, final Element modulationElement, final ISampleZone zone)
+    {
+        final ILfo [] lfos = new ILfo [2];
+        writeLfoEntry (document, modulationElement, lfos, zone.getPitchLfoModulator (), TAG_PITCH, false);
+        writeLfoEntry (document, modulationElement, lfos, zone.getAmplitudeLfoModulator (), "Volume", true);
+        final Optional<IFilter> filter = zone.getFilter ();
+        if (filter.isPresent () && FILTER_TYPES.get (filter.get ().getType ()) != null)
+            writeLfoEntry (document, modulationElement, lfos, filter.get ().getCutoffLfoModulator (), FILTER_1_FREQ, false);
+
+        for (int i = 0; i < lfos.length; i++)
+        {
+            final ILfo lfo = lfos[i];
+            if (lfo == null)
+                continue;
+            final Element lfoElement = XMLUtils.addElement (document, soundshapeElement, i == 0 ? TX16WxTag.LFO_1 : TX16WxTag.LFO_2);
+            lfoElement.setAttribute (TX16WxTag.LFO_TYPE, getLfoType (lfo.getWaveform ()));
+            lfoElement.setAttribute (TX16WxTag.LFO_RATE, String.format (Locale.US, "%.2f Hz", Double.valueOf (lfo.getRate () > 0 ? lfo.getRate () : DEFAULT_LFO_RATE)));
+            lfoElement.setAttribute (TX16WxTag.LFO_FADE_IN, formatTime (lfo.getFadeIn ()));
+            lfoElement.setAttribute (TX16WxTag.LFO_MODE, "Normal");
+            lfoElement.setAttribute (TX16WxTag.LFO_SYNC, lfo.isKeySync () ? "Key" : "None");
+            lfoElement.setAttribute (TX16WxTag.LFO_POSITION, Math.round (Math.clamp (lfo.getStartPhase (), 0.0, 1.0) * 100.0) + "%");
+            lfoElement.setAttribute (TX16WxTag.LFO_AMPLITUDE, "100%");
+        }
+    }
+
+
+    /**
+     * Write the modulation entry of one LFO modulator if it is active.
+     *
+     * @param document The XML document
+     * @param modulationElement The modulation element to which to add the entry
+     * @param lfos The LFOs which are already used by other entries, index 0 is LFO 1
+     * @param modulator The LFO modulator
+     * @param destination The destination of the entry
+     * @param isVolume True if the destination is the volume (amount in dB), otherwise the amount is
+     *            in cents
+     */
+    private static void writeLfoEntry (final Document document, final Element modulationElement, final ILfo [] lfos, final ILfoModulator modulator, final String destination, final boolean isVolume)
+    {
+        if (!modulator.isActive ())
+            return;
+
+        final ILfo lfo = modulator.getSource ();
+        final int index = getLfoIndex (lfos, lfo);
+        if (lfos[index] == null)
+            lfos[index] = lfo;
+
+        // There is no falling saw-tooth, a rising one with an inverted depth is identical
+        double scale = isVolume ? ILfoModulator.MAX_VOLUME_DEPTH : IEnvelope.MAX_ENVELOPE_DEPTH;
+        if (lfos[index].getWaveform () == LfoWaveform.SAWTOOTH_DOWN)
+            scale = -scale;
+
+        final double depth = modulator.getDepth ();
+        final Element entryElement = addModulationEntry (document, modulationElement, index == 0 ? "LFO1" : "LFO2", destination, formatAmount (depth * scale, isVolume));
+        final double modWheelDepth = modulator.getDepthModWheelModulator ().getDepth ();
+        if (modWheelDepth != 0)
+        {
+            entryElement.setAttribute (TX16WxTag.MODULATION_VIA, "Mod Wheel");
+            entryElement.setAttribute (TX16WxTag.MODULATION_AMOUNT_VIA, formatAmount ((depth + modWheelDepth) * scale, isVolume));
+        }
+    }
+
+
+    /**
+     * Get the index of the LFO to use: an LFO with the same settings if one is already used,
+     * otherwise a free one, otherwise LFO 1.
+     *
+     * @param lfos The LFOs which are already used, index 0 is LFO 1
+     * @param lfo The LFO to place
+     * @return The index of the LFO to use
+     */
+    private static int getLfoIndex (final ILfo [] lfos, final ILfo lfo)
+    {
+        for (int i = 0; i < lfos.length; i++)
+            if (lfos[i] != null && lfos[i].getWaveform () == lfo.getWaveform () && Math.abs (lfos[i].getRate () - lfo.getRate ()) < 0.001 && lfos[i].isKeySync () == lfo.isKeySync ())
+                return i;
+        for (int i = 0; i < lfos.length; i++)
+            if (lfos[i] == null)
+                return i;
+        return 0;
+    }
+
+
+    /**
+     * Get the TX16Wx LFO type of a wave form. There is no random wave form, it is written as a
+     * triangle.
+     *
+     * @param waveform The wave form
+     * @return The LFO type
+     */
+    private static String getLfoType (final LfoWaveform waveform)
+    {
+        return switch (waveform)
+        {
+            case SINE -> "Sinus";
+            case SQUARE -> "Square";
+            case SAWTOOTH_UP, SAWTOOTH_DOWN -> "Sawtooth";
+            default -> "Triangle";
+        };
+    }
+
+
+    /**
+     * Format a modulation amount.
+     *
+     * @param amount The amount in dB or cents
+     * @param isVolume True if the amount is in dB, otherwise in cents
+     * @return The formatted amount
+     */
+    private static String formatAmount (final double amount, final boolean isVolume)
+    {
+        if (isVolume)
+            return String.format (Locale.US, "%.1f dB", Double.valueOf (amount));
+        return Math.round (amount) + "Ct";
+    }
+
+
+    private static Element addModulationEntry (final Document document, final Element modulationElement, final String source, final String destination, final String amount)
     {
         final Element modulationEntryElement = XMLUtils.addElement (document, modulationElement, TX16WxTag.MODULATION_ENTRY);
         modulationEntryElement.setAttribute (TX16WxTag.MODULATION_SOURCE, source);
@@ -841,6 +1031,7 @@ public class TX16WxCreator extends AbstractWavCreator<WavChunkSettingsUI>
         final Element modulationViaCurveElement = XMLUtils.addElement (document, modulationEntryElement, TX16WxTag.MODULATION_VIA_CURVE);
         modulationViaCurveElement.setAttribute (TX16WxTag.MODULATION_SMOOTH, "true");
         modulationViaCurveElement.setAttribute (TX16WxTag.MODULATION_SHAPE, "Linear");
+        return modulationEntryElement;
     }
 
 

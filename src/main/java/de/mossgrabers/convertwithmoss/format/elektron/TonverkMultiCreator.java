@@ -7,6 +7,7 @@ package de.mossgrabers.convertwithmoss.format.elektron;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map.Entry;
@@ -26,6 +27,8 @@ import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.file.AudioFileUtils;
 import de.mossgrabers.convertwithmoss.file.riff.CommonRiffChunkId;
+import de.mossgrabers.convertwithmoss.file.wav.DataChunk;
+import de.mossgrabers.convertwithmoss.file.wav.FormatChunk;
 import de.mossgrabers.convertwithmoss.file.wav.WaveFile;
 import de.mossgrabers.convertwithmoss.file.wav.WaveRiffChunkId;
 import de.mossgrabers.convertwithmoss.format.elektron.TonverkMultiFile.TonverkKeyZone;
@@ -53,6 +56,16 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
      * single-cycle waveforms for which the loop length is kept as exact as possible.
      */
     private static final int                    SINGLE_CYCLE_THRESHOLD = 512;
+    /**
+     * The audio which a loop cross-fade leaves in front of it at the start of the sample. The
+     * cross-fades of the factory samples leave at least 198 frames.
+     */
+    private static final int                    CROSSFADE_LEAD_IN      = 256;
+    /**
+     * The longest loop cross-fade relative to the length of its loop. The cross-fades of the
+     * factory samples are at most 71.5% of their loop.
+     */
+    private static final double                 MAX_CROSSFADE_RATIO    = 0.5;
 
     private static final DestinationAudioFormat OPTIMIZED_AUDIO_FORMAT = new DestinationAudioFormat (new int []
     {
@@ -114,7 +127,7 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
 
         // Create the preset file - must be done after the samples were written since trimming
         // does update the zone/loop positions!
-        final TonverkMultiFile elektronMulti = createPreset (multisampleSource);
+        final TonverkMultiFile elektronMulti = createPreset (multisampleSource, this.getSampleFileEnding ());
         final String presetFile = presetName + ".elmulti";
         this.notifier.log ("IDS_NOTIFY_STORING", presetFile);
         elektronMulti.write (new File (presetFolder, presetFile).toPath ());
@@ -144,6 +157,8 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
         {
             trimStartToEnd (wavFile, zone);
             clampLoops (zone);
+            fitLoopCrossfades (zone, this.notifier);
+            addFrameBehindLoop (wavFile, zone);
         }
 
         // Update information chunks
@@ -158,7 +173,7 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
         if (this.settingsConfiguration.isRemoveJunkChunks ())
             wavFile.removeChunks (CommonRiffChunkId.JUNK_ID, CommonRiffChunkId.JUNK2_ID, WaveRiffChunkId.FILLER_ID, WaveRiffChunkId.MD5_ID);
 
-        wavFile.write (outputStream);
+        this.writeSampleFile (multisampleSource, zone, wavFile, outputStream);
     }
 
 
@@ -203,7 +218,7 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
     }
 
 
-    static TonverkMultiFile createPreset (final IMultisampleSource multiSampleSource)
+    static TonverkMultiFile createPreset (final IMultisampleSource multiSampleSource, final String fileEnding)
     {
         final TonverkMultiFile elektronMulti = new TonverkMultiFile ();
         elektronMulti.name = multiSampleSource.getName ();
@@ -234,7 +249,7 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
                     velocityLayer.sampleSlots.add (sampleSlot);
 
                     // Must be identical to the file name created in writeSamples!
-                    sampleSlot.sample = SafeFileNames.create (sampleZone.getName ()) + ".wav";
+                    sampleSlot.sample = SafeFileNames.create (sampleZone.getName ()) + fileEnding;
 
                     // Note: 'trim-start'/'trim-end' must not be set! They are only supported for
                     // single-file multi-samples. The WAV files are physically trimmed instead.
@@ -359,6 +374,87 @@ public class TonverkMultiCreator extends AbstractWavCreator<TonverkMultiCreatorU
             loop.setStart (Math.clamp (loop.getStart (), 0, lastIndex));
             loop.setEnd (Math.clamp (loop.getEnd (), loop.getStart (), lastIndex));
         }
+    }
+
+
+    /**
+     * Fits the cross-fades of the loops of the zone to the Tonverk, which cross-fades the end of a
+     * loop with the audio in front of the loop start and does not load a preset whose cross-fade is
+     * longer than that audio. A cross-fade which does not fit moves the loop start forward until it
+     * does, so the cross-fade blends the end of the loop into the audio which the loop skips, like
+     * a sampler which cross-fades into the start of the loop; it is limited to half of the
+     * remaining loop. The start of a single-cycle loop is not moved since its length is its pitch;
+     * its cross-fade is shortened instead. Must be called after the loops were clamped into the
+     * trimmed sample.
+     *
+     * @param zone The zone
+     * @param notifier Where to report a changed loop
+     */
+    static void fitLoopCrossfades (final ISampleZone zone, final INotifier notifier)
+    {
+        for (final ISampleLoop loop: zone.getLoops ())
+        {
+            final int crossfade = loop.getCrossfadeInSamples ();
+            final int start = Math.max (0, loop.getStart ());
+            if (crossfade <= 0 || crossfade + CROSSFADE_LEAD_IN <= start)
+                continue;
+
+            final int end = loop.getEnd ();
+            int newStart = start;
+            int newCrossfade;
+            if (end - start + 1 <= SINGLE_CYCLE_THRESHOLD)
+                newCrossfade = Math.max (0, start - CROSSFADE_LEAD_IN);
+            else
+            {
+                // The longest cross-fade which fits in front of the moved loop start and is at
+                // most the maximum part of the remaining loop
+                newCrossfade = Math.min (crossfade, (int) (MAX_CROSSFADE_RATIO * (end - CROSSFADE_LEAD_IN + 1) / (1 + MAX_CROSSFADE_RATIO)));
+                if (newCrossfade + CROSSFADE_LEAD_IN <= start)
+                    newCrossfade = Math.min (newCrossfade, (int) (MAX_CROSSFADE_RATIO * (end - start + 1)));
+                else
+                    newStart = newCrossfade + CROSSFADE_LEAD_IN;
+            }
+
+            loop.setStart (newStart);
+            // The cross-fade is stored relative to the loop length, therefore set it afterwards
+            loop.setCrossfadeInSamples (newCrossfade);
+            if (newStart == start)
+                notifier.log ("IDS_TONVERK_LOOP_CROSSFADE_SHORTENED", zone.getName (), Integer.toString (crossfade), Integer.toString (newCrossfade));
+            else
+                notifier.log ("IDS_TONVERK_LOOP_START_MOVED", zone.getName (), Integer.toString (start), Integer.toString (newStart), Integer.toString (newCrossfade), Integer.toString (crossfade));
+        }
+    }
+
+
+    /**
+     * Makes sure that the sample continues behind the end of its loop. The Tonverk does not load a
+     * preset whose loop ends on the last frame of its sample; the loops of the factory samples end
+     * at least one frame before it. Such a sample is extended by the frame which follows the loop
+     * end when it is played - the first frame of the loop - which keeps the loop and the sound as
+     * they are. Must be called after the loops were clamped into the trimmed sample.
+     *
+     * @param wavFile The WAV file with the trimmed sample data
+     * @param zone The zone, its stop is moved to the new end of the sample
+     */
+    static void addFrameBehindLoop (final WaveFile wavFile, final ISampleZone zone)
+    {
+        if (!hasLoop (zone) || zone.isOneShot ())
+            return;
+
+        final FormatChunk formatChunk = wavFile.getFormatChunk ();
+        final byte [] data = wavFile.getDataChunk ().getData ();
+        final int bytesPerFrame = formatChunk.calculateBytesPerSample ();
+        final int numFrames = data.length / bytesPerFrame;
+        final ISampleLoop loop = zone.getLoops ().get (0);
+        if (loop.getEnd () < numFrames - 1)
+            return;
+
+        final byte [] extendedData = Arrays.copyOf (data, (numFrames + 1) * bytesPerFrame);
+        System.arraycopy (data, Math.max (0, loop.getStart ()) * bytesPerFrame, extendedData, numFrames * bytesPerFrame, bytesPerFrame);
+        final DataChunk extendedDataChunk = new DataChunk (formatChunk, numFrames + 1);
+        extendedDataChunk.setData (extendedData);
+        wavFile.setDataChunk (extendedDataChunk);
+        zone.setStop (numFrames + 1);
     }
 
 

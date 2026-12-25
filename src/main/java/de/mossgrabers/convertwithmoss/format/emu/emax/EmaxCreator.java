@@ -125,6 +125,14 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
         (byte) 0x96
     };
 
+    /** The LFO routings which the modulation wheel can control, in the order of preference. */
+    private static final int []  LFO_DESTINATIONS    =
+    {
+        EmaxConstants.REALTIME_LFO_TO_PITCH,
+        EmaxConstants.REALTIME_LFO_TO_CUTOFF,
+        EmaxConstants.REALTIME_LFO_TO_VOLUME
+    };
+
     private static final int []  ALLOWED_BIT_DEPTHS  =
     {
         16
@@ -395,6 +403,51 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
 
         writeLfo (voiceRecord, zone);
         writeFilter (voiceRecord, zone);
+
+        // A real-time control overrides the LFO amount of the voice, therefore a voice exempts
+        // itself from the LFO routings which it does not leave to the modulation wheel
+        int realtimeEnable = voiceRecord[EmaxConstants.VOICE_REALTIME_ENABLE] & 0xFF;
+        for (final int destination: LFO_DESTINATIONS)
+            if (getModWheelDepth (zone, destination) == 0)
+                realtimeEnable &= ~EmaxConstants.getRealtimeEnableFlag (destination);
+        voiceRecord[EmaxConstants.VOICE_REALTIME_ENABLE] = (byte) realtimeEnable;
+    }
+
+
+    /**
+     * Get the depth which the modulation wheel adds to an LFO routing of a zone.
+     *
+     * @param zone The zone
+     * @param destination The real-time destination of the routing, e.g. REALTIME_LFO_TO_PITCH
+     * @return The depth, 0 if the zone has no such routing
+     */
+    private static double getModWheelDepth (final ISampleZone zone, final int destination)
+    {
+        final Optional<ILfoModulator> modulator = switch (destination)
+        {
+            case EmaxConstants.REALTIME_LFO_TO_PITCH -> Optional.of (zone.getPitchLfoModulator ());
+            case EmaxConstants.REALTIME_LFO_TO_VOLUME -> Optional.of (zone.getAmplitudeLfoModulator ());
+            default -> zone.getFilter ().map (IFilter::getCutoffLfoModulator);
+        };
+        return modulator.isPresent () ? modulator.get ().getDepthModWheelModulator ().getDepth () : 0;
+    }
+
+
+    /**
+     * Get the LFO routing which the right wheel of a preset controls. The preset can assign the
+     * wheel to only one of them; the first one in the order pitch, cutoff and volume which one of
+     * its voices leaves to the modulation wheel is taken.
+     *
+     * @param preset The preset
+     * @return The real-time destination of the routing, 0 if no voice leaves one to the wheel
+     */
+    private static int getModWheelDestination (final Preset preset)
+    {
+        for (final int destination: LFO_DESTINATIONS)
+            for (final Voice voice: preset.voices)
+                if ((voice.voiceRecord[EmaxConstants.VOICE_REALTIME_ENABLE] & EmaxConstants.getRealtimeEnableFlag (destination)) != 0)
+                    return destination;
+        return 0;
     }
 
 
@@ -470,10 +523,11 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
         final ILfoModulator pitchLfo = zone.getPitchLfoModulator ();
         final ILfoModulator amplitudeLfo = zone.getAmplitudeLfoModulator ();
         final ILfoModulator cutoffLfo = zone.getFilter ().map (IFilter::getCutoffLfoModulator).orElse (null);
-        ILfoModulator source = pitchLfo.getDepth () > 0 ? pitchLfo : amplitudeLfo;
-        if (source.getDepth () <= 0 && cutoffLfo != null)
+        // An LFO which only the modulation wheel dials in needs its rate and delay as well
+        ILfoModulator source = pitchLfo.isActive () ? pitchLfo : amplitudeLfo;
+        if (!source.isActive () && cutoffLfo != null)
             source = cutoffLfo;
-        if (source.getDepth () <= 0)
+        if (!source.isActive ())
             return;
 
         if (source.getSource ().getRate () >= 0)
@@ -562,13 +616,17 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
         sample.numFrames = numFrames;
         sample.audio = encode (wavData, numFrames, numChannels, builder.model);
 
-        // The audio was re-sampled to the rate of the sampler, so the loop moves with it
+        // The audio was re-sampled to the rate of the sampler, so the loop moves with it. The
+        // length of the loop (the end is its last frame) is scaled as a length: rounding start and
+        // end separately can make it a frame longer or shorter, which detunes a short loop against
+        // the audio in front of it
         final double rateRatio = sampleRate / (double) sourceRate;
         for (final ISampleLoop loop: zone.getLoops ())
             if (loop.getType () == LoopType.FORWARDS || loop.getType () == LoopType.ALTERNATING)
             {
-                final int loopEnd = Math.clamp ((int) Math.round (loop.getEnd () * rateRatio), 0, numFrames);
-                final int loopStart = Math.clamp ((int) Math.round (loop.getStart () * rateRatio), 0, Math.max (0, loopEnd - MINIMUM_LOOP_LENGTH));
+                final int scaledStart = (int) Math.round (loop.getStart () * rateRatio);
+                final int loopEnd = Math.clamp (scaledStart + (int) Math.round ((loop.getEnd () - loop.getStart () + 1) * rateRatio) - 1L, 0, numFrames);
+                final int loopStart = Math.clamp (scaledStart, 0, Math.max (0, loopEnd - MINIMUM_LOOP_LENGTH));
                 if (loopEnd - loopStart >= MINIMUM_LOOP_LENGTH)
                 {
                     sample.hasLoop = true;
@@ -646,7 +704,8 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
 
     /**
      * Mix the audio down to one channel and encode it the way the sampler stores it: the Emax
-     * compands each frame into one byte, the Emax II keeps the 16 bit frame.
+     * pre-emphasizes the audio and compands each frame into one byte, the Emax II keeps the 16 bit
+     * frame.
      *
      * @param wavData The 16 bit audio
      * @param numFrames The number of frames
@@ -657,6 +716,9 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
     private static byte [] encode (final byte [] wavData, final int numFrames, final int numChannels, final EmaxModel model)
     {
         final byte [] audio = new byte [numFrames * model.getBytesPerFrame ()];
+        final double [] preemphasized = new double [numFrames];
+        double previous = 0;
+        double peak = 0;
         for (int frame = 0; frame < numFrames; frame++)
         {
             int sum = 0;
@@ -672,8 +734,21 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
                 audio[frame * 2 + 1] = (byte) (value >> 8 & 0xFF);
             }
             else
-                audio[frame] = (byte) EmaxConstants.compand (value);
+            {
+                // The inverse of the de-emphasis which the sampler applies when it plays the audio
+                preemphasized[frame] = (value - EmaxConstants.DEEMPHASIS_POLE * previous) / EmaxConstants.DEEMPHASIS_GAIN;
+                previous = value;
+                peak = Math.max (peak, Math.abs (preemphasized[frame]));
+            }
         }
+        if (model == EmaxModel.EMAX_2)
+            return audio;
+
+        // Very bright audio is attenuated to stay inside the range of the converter
+        final double maximum = EmaxConstants.expand (0x7F);
+        final double attenuation = peak > maximum ? maximum / peak : 1;
+        for (int frame = 0; frame < numFrames; frame++)
+            audio[frame] = (byte) EmaxConstants.compand ((int) Math.round (preemphasized[frame] * attenuation));
         return audio;
     }
 
@@ -753,6 +828,7 @@ public class EmaxCreator extends AbstractCreator<EmaxCreatorUI>
         final byte [] name = pad (preset.name, EmaxConstants.PRESET_NAME_LENGTH);
         System.arraycopy (name, 0, bank, address, EmaxConstants.PRESET_NAME_LENGTH);
         System.arraycopy (PRESET_TEMPLATE, 0, bank, address + EmaxConstants.PRESET_NAME_LENGTH, PRESET_TEMPLATE.length);
+        EmaxConstants.setModWheelDestination (bank, address, getModWheelDestination (preset));
         bank[address + EmaxConstants.PRESET_KEY_AREA_COUNT] = (byte) preset.keyAreas.size ();
         for (int key = 0; key < EmaxConstants.NUM_KEYS; key++)
             bank[address + EmaxConstants.PRESET_KEY_MAP + key] = (byte) preset.keyMap[key];

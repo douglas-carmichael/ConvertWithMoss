@@ -19,10 +19,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
+import de.mossgrabers.convertwithmoss.core.IInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.INotifier;
+import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.detector.AbstractDetector;
+import de.mossgrabers.convertwithmoss.core.detector.DefaultInstrumentSource;
+import de.mossgrabers.convertwithmoss.core.detector.DefaultPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
+import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
 import de.mossgrabers.convertwithmoss.core.model.ILfo;
@@ -35,6 +40,7 @@ import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultAudioMetadata;
+import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultFilter;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultGroup;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleLoop;
@@ -52,16 +58,29 @@ import de.mossgrabers.tools.FileUtils;
 
 /**
  * Detects recursively DirectWave program files in folders. Files must end with <i>.dwp</i> or
- * <i>.dwb</i>. Programs saved with the 'Monolithic file' option disabled are read from the binary
- * block structure; for files which do not follow that structure (e.g. banks) the mapping is
- * reconstructed from the names of the WAV files which DirectWave writes when sampling a plugin (see
- * DIRECTWAVE_DWP_FORMAT.md in the design documentation).
+ * <i>.dwb</i>. Programs are read from their binary block structure. A bank (DWB) contains up to 128
+ * programs in the same structure: when reading presets, every program of the bank which has samples
+ * becomes a multi-sample; when reading performances, the bank becomes a performance with one
+ * instrument per MIDI channel which plays a program. For files which do not follow that structure
+ * the mapping is reconstructed from the names of the WAV files which DirectWave writes when
+ * sampling a plugin (see DIRECTWAVE_DWP_FORMAT.md in the design documentation).
  *
  * @author Jürgen Moßgraber
  */
 public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
 {
-    private static final Map<Integer, LfoWaveform> LFO_WAVEFORMS = new HashMap<> ();
+    private static final String []                 ENDINGS_PRESET       =
+    {
+        ".dwp",
+        ".dwb"
+    };
+
+    private static final String []                 ENDINGS_PERFORMANCES =
+    {
+        ".dwb"
+    };
+
+    private static final Map<Integer, LfoWaveform> LFO_WAVEFORMS        = new HashMap<> ();
     static
     {
         LFO_WAVEFORMS.put (Integer.valueOf (DirectWaveTag.LFO_WAVEFORM_SINE), LfoWaveform.SINE);
@@ -91,7 +110,23 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
      */
     public DirectWaveDetector (final INotifier notifier)
     {
-        super ("FL Studio DirectWave", "DirectWave", notifier, new MetadataSettingsUI ("DirectWave"), ".dwp", ".dwb");
+        super ("FL Studio DirectWave", "DirectWave", notifier, new MetadataSettingsUI ("DirectWave"), ENDINGS_PRESET);
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformances ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    protected void configureFileEndings (final boolean detectPerformances)
+    {
+        this.fileEndings = detectPerformances ? ENDINGS_PERFORMANCES : ENDINGS_PRESET;
     }
 
 
@@ -105,15 +140,22 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
         try
         {
             final byte [] content = Files.readAllBytes (file.toPath ());
-            if (content.length >= DirectWaveTag.PREAMBLE_MAX_SIZE + 12 && Arrays.equals (content, 0, DirectWaveTag.MAGIC.length, DirectWaveTag.MAGIC, 0, DirectWaveTag.MAGIC.length))
+            if (hasMagic (content, DirectWaveTag.MAGIC))
             {
                 final Optional<List<DirectWaveChunk>> chunks = parseBlockStream (content);
                 if (chunks.isPresent ())
                     return this.parseChunks (file, chunks.get (), content[DirectWaveTag.PREAMBLE_VERSION_OFFSET] & 0xFF);
             }
 
-            // No parseable DWP structure (e.g. a bank): reconstruct the mapping from the names
-            // of the sample files
+            if (hasMagic (content, DirectWaveTag.BANK_MAGIC))
+            {
+                final Optional<DirectWaveBank> bank = DirectWaveBank.parse (content);
+                if (bank.isPresent ())
+                    return this.readBankPrograms (file, bank.get ());
+            }
+
+            // No parseable DWP structure: reconstruct the mapping from the names of the sample
+            // files
             return this.parseFromFileNames (file);
         }
         catch (final IOException ex)
@@ -121,6 +163,255 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
             this.notifier.logError ("IDS_NOTIFY_ERR_LOAD_FILE", ex);
             return Collections.emptyList ();
         }
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    protected List<IPerformanceSource> readPerformanceFile (final File file)
+    {
+        if (this.waitForDelivery ())
+            return Collections.emptyList ();
+
+        try
+        {
+            final byte [] content = Files.readAllBytes (file.toPath ());
+            final Optional<DirectWaveBank> bankOpt = hasMagic (content, DirectWaveTag.BANK_MAGIC) ? DirectWaveBank.parse (content) : Optional.empty ();
+            if (bankOpt.isEmpty ())
+            {
+                this.notifier.logError ("IDS_DWB_NOT_A_BANK", file.getAbsolutePath ());
+                return Collections.emptyList ();
+            }
+
+            final DirectWaveBank bank = bankOpt.get ();
+            final List<String> programNames = createProgramNames (file, bank);
+            this.notifier.log ("IDS_DWB_PROGRAMS", Integer.toString (countPrograms (programNames)));
+
+            final IPerformanceSource performanceSource = new DefaultPerformanceSource ();
+            performanceSource.setName (FileUtils.getNameWithoutType (file));
+
+            for (final DirectWaveBank.Channel channel: bank.getChannels ())
+            {
+                if (this.waitForDelivery ())
+                    break;
+
+                final int slot = channel.program ();
+                if (slot < 0 || slot >= programNames.size () || programNames.get (slot) == null)
+                    continue;
+
+                // Every instrument gets its own multi-sample, since several channels can play the
+                // same program
+                final Optional<IMultisampleSource> multisampleSource = this.readBankProgram (file, bank, slot, programNames.get (slot), Optional.of (Integer.valueOf (channel.pitchBendRange ())));
+                if (multisampleSource.isEmpty ())
+                    continue;
+
+                final IInstrumentSource instrumentSource = new DefaultInstrumentSource (multisampleSource.get (), channel.midiChannel ());
+                instrumentSource.setName (programNames.get (slot));
+                instrumentSource.setMute (channel.isMuted ());
+                instrumentSource.setSolo (channel.isSoloed ());
+                // The expression scales the volume like the MIDI expression controller does
+                final double volume = channel.volume () * channel.expression ();
+                if (volume <= 0)
+                    instrumentSource.setMute (true);
+                else
+                {
+                    final double gain = volumeToDb (volume);
+                    if (gain != 0)
+                        instrumentSource.setGain (gain);
+                }
+                final double panning = Math.clamp ((channel.panning () - 0.5) * 2.0, -1.0, 1.0);
+                if (panning != 0)
+                    instrumentSource.setPanning (panning);
+                performanceSource.addInstrument (instrumentSource);
+            }
+
+            if (performanceSource.getInstruments ().isEmpty ())
+            {
+                this.notifier.logError ("IDS_DWB_NO_PROGRAMS");
+                return Collections.emptyList ();
+            }
+            return Collections.singletonList (performanceSource);
+        }
+        catch (final IOException ex)
+        {
+            this.notifier.logError ("IDS_NOTIFY_ERR_LOAD_FILE", ex);
+            return Collections.emptyList ();
+        }
+    }
+
+
+    /**
+     * Read all programs of a bank which contain samples.
+     *
+     * @param file The DWB file
+     * @param bank The parsed bank
+     * @return The multi-sample sources, one per program which contains samples
+     * @throws IOException Could not read the sample files
+     */
+    private List<IMultisampleSource> readBankPrograms (final File file, final DirectWaveBank bank) throws IOException
+    {
+        final List<String> programNames = createProgramNames (file, bank);
+        this.notifier.log ("IDS_DWB_PROGRAMS", Integer.toString (countPrograms (programNames)));
+
+        final List<IMultisampleSource> result = new ArrayList<> ();
+        for (int slot = 0; slot < programNames.size (); slot++)
+        {
+            if (this.waitForDelivery ())
+                break;
+            if (programNames.get (slot) != null)
+                this.readBankProgram (file, bank, slot, programNames.get (slot), bank.getPitchBendRange (slot)).ifPresent (result::add);
+        }
+
+        if (result.isEmpty ())
+            this.notifier.logError ("IDS_DWB_NO_PROGRAMS");
+        return result;
+    }
+
+
+    /**
+     * Read one program of a bank.
+     *
+     * @param file The DWB file
+     * @param bank The parsed bank
+     * @param slot The index of the program slot
+     * @param name The name to use for the program
+     * @param pitchBendRange The pitch-bend range in cents of the channel which plays the program,
+     *            empty if no channel plays it
+     * @return The multi-sample source if the program could be read
+     * @throws IOException Could not read the sample files
+     */
+    private Optional<IMultisampleSource> readBankProgram (final File file, final DirectWaveBank bank, final int slot, final String name, final Optional<Integer> pitchBendRange) throws IOException
+    {
+        final Optional<List<DirectWaveChunk>> chunks = bank.getProgramChunks (slot);
+        if (chunks.isEmpty ())
+            return Optional.empty ();
+
+        final List<IMultisampleSource> multisampleSources = this.parseChunks (file, chunks.get (), bank.getVersion ());
+        if (multisampleSources.isEmpty ())
+            return Optional.empty ();
+
+        final IMultisampleSource multisampleSource = multisampleSources.get (0);
+        multisampleSource.setName (name);
+
+        // A program has no pitch-bend range of its own, it is a setting of the channel
+        if (pitchBendRange.isPresent ())
+        {
+            final int cents = pitchBendRange.get ().intValue ();
+            for (final IGroup group: multisampleSource.getGroups ())
+                for (final ISampleZone zone: group.getSampleZones ())
+                {
+                    zone.setBendUp (cents);
+                    zone.setBendDown (-cents);
+                }
+        }
+        return Optional.of (multisampleSource);
+    }
+
+
+    /**
+     * Create the names of the programs of a bank. Since DirectWave stores the name of the DWP file
+     * from which a program was loaded, all programs of a bank built from the same file have the
+     * same name. Such names get the number of their program slot appended to keep them apart.
+     *
+     * @param file The DWB file
+     * @param bank The parsed bank
+     * @return The names indexed by the program slot, null for slots without samples
+     */
+    private static List<String> createProgramNames (final File file, final DirectWaveBank bank)
+    {
+        final String bankName = FileUtils.getNameWithoutType (file);
+        final List<String> names = new ArrayList<> ();
+        final Map<String, Integer> nameCounts = new HashMap<> ();
+        for (int slot = 0; slot < DirectWaveBank.NUMBER_OF_PROGRAMS; slot++)
+        {
+            final Optional<List<DirectWaveChunk>> chunks = bank.getProgramChunks (slot);
+            if (chunks.isEmpty () || !hasSampleContainers (chunks.get ()))
+            {
+                names.add (null);
+                continue;
+            }
+
+            String name = bankName;
+            for (final DirectWaveChunk chunk: chunks.get ())
+                if (chunk.getTag () == DirectWaveTag.TAG_INSTRUMENT_NAME)
+                {
+                    final String instrumentName = chunk.getPayloadAsText ().trim ();
+                    if (!instrumentName.isEmpty ())
+                        name = instrumentName;
+                    break;
+                }
+            names.add (name);
+            nameCounts.merge (name, Integer.valueOf (1), (a, b) -> Integer.valueOf (a.intValue () + b.intValue ()));
+        }
+
+        for (int slot = 0; slot < names.size (); slot++)
+        {
+            final String name = names.get (slot);
+            if (name != null && nameCounts.get (name).intValue () > 1)
+                names.set (slot, String.format ("%s %03d", name, Integer.valueOf (slot + 1)));
+        }
+        return names;
+    }
+
+
+    /**
+     * Count the program slots which contain samples.
+     *
+     * @param programNames The program names indexed by slot, null for slots without samples
+     * @return The number of programs
+     */
+    private static int countPrograms (final List<String> programNames)
+    {
+        int count = 0;
+        for (final String name: programNames)
+            if (name != null)
+                count++;
+        return count;
+    }
+
+
+    /**
+     * Check if the block stream of a program contains at least one sample container.
+     *
+     * @param chunks The top level chunks of the program
+     * @return True if there is a sample container
+     */
+    private static boolean hasSampleContainers (final List<DirectWaveChunk> chunks)
+    {
+        for (final DirectWaveChunk chunk: chunks)
+            if (chunk.getTag () == DirectWaveTag.TAG_SAMPLE_CONTAINER)
+                return true;
+        return false;
+    }
+
+
+    /**
+     * Convert the volume of a bank channel to a gain relative to the default channel volume. The
+     * channel volume mirrors the MIDI channel volume (the default is 100 of 127), therefore the
+     * curve of the General MIDI recommendation (40 * log10) is applied.
+     *
+     * @param volume The volume in the range of (0..1]
+     * @return The gain in dB, 0 for the default volume
+     */
+    private static double volumeToDb (final double volume)
+    {
+        final double gain = 40.0 * Math.log10 (volume / DirectWaveTag.CHANNEL_DEFAULT_VOLUME);
+        // Values within a hundredth dB are the default
+        return Math.abs (gain) < 0.01 ? 0 : gain;
+    }
+
+
+    /**
+     * Check if the content starts with the given magic bytes and is long enough to contain a
+     * preamble.
+     *
+     * @param content The content of the file
+     * @param magic The magic bytes
+     * @return True if the content starts with the magic bytes
+     */
+    private static boolean hasMagic (final byte [] content, final byte [] magic)
+    {
+        return content.length >= DirectWaveTag.PREAMBLE_MAX_SIZE + 12 && Arrays.equals (content, 0, magic.length, magic, 0, magic.length);
     }
 
 
@@ -133,7 +424,7 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
      * @param content The content of the DWP file
      * @return The parsed top level chunks or null if the file has no valid block stream
      */
-    private static Optional<List<DirectWaveChunk>> parseBlockStream (final byte [] content)
+    static Optional<List<DirectWaveChunk>> parseBlockStream (final byte [] content)
     {
         for (int offset = DirectWaveTag.PREAMBLE_MIN_SIZE; offset <= DirectWaveTag.PREAMBLE_MAX_SIZE; offset++)
             if (DirectWaveChunk.readIntLE (content, offset) == DirectWaveTag.TAG_INSTRUMENT_NAME)
@@ -213,6 +504,7 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
         }
 
         byte [] mapping = null;
+        byte [] parameters = null;
         byte [] audioFormat = null;
         byte [] ampEnvelope = null;
         byte [] filter = null;
@@ -221,6 +513,7 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
         String sampleName = null;
         String samplePath = null;
         final List<byte []> lfoBlocks = new ArrayList<> ();
+        final List<byte []> zoneEnvelopes = new ArrayList<> ();
         final List<byte []> modulations = new ArrayList<> ();
         for (final DirectWaveChunk chunk: chunks.get ())
             switch (chunk.getTag ())
@@ -262,7 +555,15 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
                     modulations.add (chunk.getPayload ());
                     break;
 
-                case DirectWaveTag.TAG_BLOCK_01F8, DirectWaveTag.TAG_BLOCK_01F9, DirectWaveTag.TAG_BLOCK_01FA, DirectWaveTag.TAG_BLOCK_01FC, DirectWaveTag.TAG_BLOCK_01FE, DirectWaveTag.TAG_BLOCK_01FF, DirectWaveTag.TAG_BLOCK_0200, DirectWaveTag.TAG_BLOCK_0201, DirectWaveTag.TAG_BLOCK_0202, DirectWaveTag.TAG_SAMPLE_TERMINATOR:
+                case DirectWaveTag.TAG_BLOCK_01F8:
+                    parameters = chunk.getPayload ();
+                    break;
+
+                case DirectWaveTag.TAG_ZONE_ENVELOPE:
+                    zoneEnvelopes.add (chunk.getPayload ());
+                    break;
+
+                case DirectWaveTag.TAG_BLOCK_01F9, DirectWaveTag.TAG_BLOCK_01FA, DirectWaveTag.TAG_BLOCK_01FC, DirectWaveTag.TAG_BLOCK_01FE, DirectWaveTag.TAG_BLOCK_01FF, DirectWaveTag.TAG_BLOCK_0200, DirectWaveTag.TAG_BLOCK_0201, DirectWaveTag.TAG_SAMPLE_TERMINATOR:
                     // Known parameter blocks which contain no information required for the
                     // conversion
                     break;
@@ -276,7 +577,7 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
         final String zoneName;
         if (sampleFile != null)
         {
-            sampleData = createSampleData (sampleFile, this.notifier);
+            sampleData = AbstractDetector.createSampleData (sampleFile, this.notifier);
             zoneName = FileUtils.getNameWithoutType (sampleFile);
         }
         else
@@ -314,6 +615,14 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
             }
         }
 
+        // The tuning of the zone: the semi-tones and the cents (the columns 'Semi' and 'Fine' of
+        // the
+        // zone list), both signed bytes
+        if (parameters != null && parameters.length > DirectWaveTag.PARAMETERS_FINE_TUNE)
+            zone.setTuning (parameters[DirectWaveTag.PARAMETERS_SEMI_TONES] + parameters[DirectWaveTag.PARAMETERS_FINE_TUNE] / 100.0);
+        if (parameters != null && parameters.length > DirectWaveTag.PARAMETERS_KEY_TRACKING)
+            zone.setKeyTracking (Math.clamp ((parameters[DirectWaveTag.PARAMETERS_KEY_TRACKING] & 0xFF) / 100.0, 0, 1));
+
         // The loop and the one-shot play-back are stored in the audio format block
         if (audioFormat != null && audioFormat.length > DirectWaveTag.FORMAT_LOOP_END + 3)
             switch (DirectWaveChunk.readIntLE (audioFormat, DirectWaveTag.FORMAT_LOOP_MODE))
@@ -340,6 +649,7 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
         applyAmplitudeEnvelope (zone, ampEnvelope, version);
         applyFilter (zone, filter);
         applyLfos (zone, lfoBlocks, modulations);
+        applyPitchEnvelope (zone, zoneEnvelopes, modulations);
 
         // The root key is taken from the mapping above; look for loops in the sample chunks only
         // when the program has none
@@ -349,12 +659,14 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
 
 
     /**
-     * Apply the pitch and volume modulations of the zone. An LFO only has an effect when the
-     * modulation matrix routes it to a target, therefore the matrix slots are the starting point: a
-     * slot which routes one of the two zone LFOs to the pitch or to the gain of the voice is
-     * converted with the LFO block it names. The amount is bipolar around
+     * Apply the pitch, volume and filter cutoff modulations of the zone. An LFO only has an effect
+     * when the modulation matrix routes it to a target, therefore the matrix slots are the starting
+     * point: a slot which routes one of the two zone LFOs to the pitch or to the gain of the voice
+     * or to the cutoff of the first filter is converted with the LFO block it names. The filter is
+     * applied before, a cutoff modulation without a filter is ignored. The amount is bipolar around
      * {@link DirectWaveTag#MODULATION_NEUTRAL} and the strength is the cube of the distance from
-     * it, see the design document.
+     * it, see the design document. A slot which routes the modulation wheel to the amount of an LFO
+     * slot adds the modulation wheel depth.
      *
      * @param zone The zone
      * @param lfoBlocks The payloads of the two LFO blocks
@@ -362,8 +674,9 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
      */
     private static void applyLfos (final ISampleZone zone, final List<byte []> lfoBlocks, final List<byte []> modulations)
     {
-        for (final byte [] modulation: modulations)
+        for (int slot = 0; slot < modulations.size (); slot++)
         {
+            final byte [] modulation = modulations.get (slot);
             if (modulation.length < 8)
                 continue;
             final int source = DirectWaveChunk.readShortLE (modulation, DirectWaveTag.MODULATION_SOURCE);
@@ -377,31 +690,132 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
             if (lfoIndex < 0 || lfoIndex >= lfoBlocks.size ())
                 continue;
 
-            final double strength = modulationStrength (DirectWaveChunk.readFloatLE (modulation, DirectWaveTag.MODULATION_AMOUNT));
-            if (Math.abs (strength) < 0.0001)
+            final float amount = DirectWaveChunk.readFloatLE (modulation, DirectWaveTag.MODULATION_AMOUNT);
+            final double strength = modulationStrength (amount);
+            final double wheelStrength = modulationStrength ((float) (amount + modulationStrength ((float) getModWheelAmount (modulations, slot)) * DirectWaveTag.MODULATION_AMOUNT_RANGE));
+            if (Math.abs (strength) < 0.0001 && Math.abs (wheelStrength) < 0.0001)
                 continue;
 
             final ILfoModulator modulator;
+            final double depth;
+            final double wheelDepth;
             switch (target)
             {
                 case DirectWaveTag.MODULATION_TARGET_PITCH:
                     modulator = zone.getPitchLfoModulator ();
-                    // DirectWave reaches PITCH_MODULATION_RANGE cent at its full strength, the
-                    // depth of the model is relative to MAX_ENVELOPE_DEPTH cent
-                    modulator.setDepth (Math.clamp (strength * DirectWaveTag.PITCH_MODULATION_RANGE / IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1));
+                    depth = pitchDepth (strength);
+                    wheelDepth = pitchDepth (wheelStrength);
                     break;
 
                 case DirectWaveTag.MODULATION_TARGET_GAIN:
                     modulator = zone.getAmplitudeLfoModulator ();
-                    modulator.setDepth (volumeDepth (strength));
+                    depth = volumeDepth (strength);
+                    wheelDepth = volumeDepth (wheelStrength);
+                    break;
+
+                case DirectWaveTag.MODULATION_TARGET_FL1:
+                    if (zone.getFilter ().isEmpty ())
+                        continue;
+                    modulator = zone.getFilter ().get ().getCutoffLfoModulator ();
+                    depth = cutoffDepth (strength);
+                    wheelDepth = cutoffDepth (wheelStrength);
                     break;
 
                 default:
                     continue;
             }
+            modulator.setDepth (depth);
+            modulator.getDepthModWheelModulator ().setDepth (wheelDepth - depth);
 
             applyLfo (modulator.getSource (), lfoBlocks.get (lfoIndex));
         }
+    }
+
+
+    /**
+     * Apply the pitch envelope of the zone: a matrix slot which routes one of the two zone
+     * envelopes to the pitch. The amount follows the same law as for the LFOs. The output of a zone
+     * envelope is the square of its level, which is why the sustain level is the square of the
+     * sustain knob; e.g. a sustain knob of 0.5 holds a quarter of the depth. Measured by rendering
+     * probe programs, see the design document. DirectWave raises the pitch by at most one octave, a
+     * deeper envelope is cut off there.
+     *
+     * @param zone The zone
+     * @param zoneEnvelopes The payloads of the two zone envelope blocks
+     * @param modulations The payloads of the modulation matrix slots
+     */
+    private static void applyPitchEnvelope (final ISampleZone zone, final List<byte []> zoneEnvelopes, final List<byte []> modulations)
+    {
+        for (final byte [] modulation: modulations)
+        {
+            if (modulation.length < 8 || DirectWaveChunk.readShortLE (modulation, DirectWaveTag.MODULATION_TARGET) != DirectWaveTag.MODULATION_TARGET_PITCH)
+                continue;
+            final int index = DirectWaveChunk.readShortLE (modulation, DirectWaveTag.MODULATION_SOURCE) - DirectWaveTag.MODULATION_SOURCE_ENV1;
+            if (index < 0 || index > 1 || index >= zoneEnvelopes.size () || zoneEnvelopes.get (index).length < 16)
+                continue;
+            final double strength = modulationStrength (DirectWaveChunk.readFloatLE (modulation, DirectWaveTag.MODULATION_AMOUNT));
+            if (Math.abs (strength) < 0.0001)
+                continue;
+
+            final byte [] block = zoneEnvelopes.get (index);
+            final IEnvelope envelope = new DefaultEnvelope ();
+            envelope.setAttackTime (knobToTime (Math.clamp (DirectWaveChunk.readFloatLE (block, 0), 0, 1)));
+            envelope.setDecayTime (knobToTime (Math.clamp (DirectWaveChunk.readFloatLE (block, 4), 0, 1)));
+            final float sustain = Math.clamp (DirectWaveChunk.readFloatLE (block, 8), 0, 1);
+            envelope.setSustainLevel (sustain * sustain);
+            envelope.setReleaseTime (knobToTime (Math.clamp (DirectWaveChunk.readFloatLE (block, 12), 0, 1)));
+
+            final IEnvelopeModulator modulator = zone.getPitchEnvelopeModulator ();
+            modulator.setDepth (pitchDepth (strength));
+            modulator.setSource (envelope);
+            return;
+        }
+    }
+
+
+    /**
+     * Get the amount of the matrix slot which routes the modulation wheel to the amount of another
+     * slot. With the wheel fully up the strength of this slot times
+     * {@link DirectWaveTag#MODULATION_AMOUNT_RANGE} is added to the amount of the modulated slot.
+     *
+     * @param modulations The payloads of the modulation matrix slots
+     * @param slot The index of the slot whose amount the wheel modulates
+     * @return The amount, MODULATION_NEUTRAL if there is no such slot
+     */
+    private static double getModWheelAmount (final List<byte []> modulations, final int slot)
+    {
+        for (final byte [] modulation: modulations)
+            if (modulation.length >= 8 && DirectWaveChunk.readShortLE (modulation, DirectWaveTag.MODULATION_SOURCE) == DirectWaveTag.MODULATION_SOURCE_WHEEL && DirectWaveChunk.readShortLE (modulation, DirectWaveTag.MODULATION_TARGET) == DirectWaveTag.MODULATION_TARGET_SLOT + slot)
+                return DirectWaveChunk.readFloatLE (modulation, DirectWaveTag.MODULATION_AMOUNT);
+        return DirectWaveTag.MODULATION_NEUTRAL;
+    }
+
+
+    /**
+     * Convert the modulation strength of a pitch modulation into the depth of the model. DirectWave
+     * reaches PITCH_MODULATION_RANGE cent at its full strength, the depth of the model is relative
+     * to MAX_ENVELOPE_DEPTH cent.
+     *
+     * @param strength The strength in the range of [-1..1]
+     * @return The depth in the range of [-1..1]
+     */
+    private static double pitchDepth (final double strength)
+    {
+        return Math.clamp (strength * DirectWaveTag.PITCH_MODULATION_RANGE / IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1);
+    }
+
+
+    /**
+     * Convert the modulation strength of a filter cutoff modulation into the depth of the model.
+     * DirectWave reaches CUTOFF_MODULATION_RANGE cent at its full strength, the depth of the model
+     * is relative to MAX_ENVELOPE_DEPTH cent.
+     *
+     * @param strength The strength in the range of [-1..1]
+     * @return The depth in the range of [-1..1]
+     */
+    private static double cutoffDepth (final double strength)
+    {
+        return Math.clamp (strength * DirectWaveTag.CUTOFF_MODULATION_RANGE / IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1);
     }
 
 
@@ -769,7 +1183,7 @@ public class DirectWaveDetector extends AbstractDetector<MetadataSettingsUI>
         final Map<Integer, IGroup> groups = new LinkedHashMap<> ();
         for (final ParsedZone parsedZone: parsedZones)
         {
-            final ISampleData sampleData = createSampleData (parsedZone.file, this.notifier);
+            final ISampleData sampleData = AbstractDetector.createSampleData (parsedZone.file, this.notifier);
             final ISampleZone zone = new DefaultSampleZone (parsedZone.name, sampleData);
             zone.setKeyRoot (parsedZone.rootKey);
             zone.setKeyLow (parsedZone.keyLow);

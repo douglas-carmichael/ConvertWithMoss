@@ -8,7 +8,10 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -75,7 +78,21 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
      */
     public Sf2Detector (final INotifier notifier)
     {
-        super ("SoundFont 2", "Sf2", notifier, new Sf2DetectorUI ("Sf2"), ".sf2");
+        this ("SoundFont 2", "Sf2", notifier, ".sf2");
+    }
+
+
+    /**
+     * Constructor for detectors of variants of the format.
+     *
+     * @param name The name of the format
+     * @param prefix The prefix to use for the metadata properties tags
+     * @param notifier The notifier
+     * @param fileEnding The file ending to search for
+     */
+    protected Sf2Detector (final String name, final String prefix, final INotifier notifier, final String fileEnding)
+    {
+        super (name, prefix, notifier, new Sf2DetectorUI (prefix), fileEnding);
     }
 
 
@@ -86,6 +103,9 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
         try
         {
             final Sf2File sf2File = new Sf2File (sourceFile);
+            final int numberOfRomZones = sf2File.getNumberOfRomZones ();
+            if (numberOfRomZones > 0)
+                this.notifier.log ("IDS_NOTIFY_SF1_SKIPPED_ROM_ZONES", Integer.toString (numberOfRomZones));
             final String name = FileUtils.getNameWithoutType (sourceFile);
             final String [] parts = AudioFileUtils.createPathParts (sourceFile.getParentFile (), this.sourceFolder, name);
             return this.parseSF2File (sourceFile, sf2File, parts);
@@ -110,6 +130,7 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
     private List<IMultisampleSource> parseSF2File (final File sourceFile, final Sf2File sf2File, final String [] parts) throws IOException
     {
         final List<IMultisampleSource> multisamples = new ArrayList<> ();
+        final Map<String, Sf2SampleData> sharedSampleData = new HashMap<> ();
 
         final List<Sf2Preset> presets = sf2File.getPresets ();
         // -1 since the last one only signals the end of the presets list
@@ -167,9 +188,11 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
             String presetName = preset.getName ();
             if ("NewInstr".equals (presetName))
                 presetName = parts[0];
+            else if (presets.size () == 2)
+                presetName = getFullPresetName (presetName, FileUtils.getNameWithoutType (sourceFile));
             if (this.settingsConfiguration.addFileName () || this.settingsConfiguration.addProgramNumber ())
                 presetName = this.addPrefixes (presetName, preset.getProgramNumber (), FileUtils.getNameWithoutType (sourceFile));
-            final IMultisampleSource multisampleSource = this.createMultisampleSource (sourceFile, parts, presetName, this.combineToStereo (groups));
+            final IMultisampleSource multisampleSource = this.createMultisampleSource (sourceFile, parts, presetName, shareSampleData (this.combineToStereo (groups), sharedSampleData));
 
             // Skip "empty" presets which reference no samples. Commercial SoundFonts often carry
             // marker presets named after the vendor or the copyright (e.g. "E-mu Systems 2007")
@@ -224,6 +247,24 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
         metadata.setCreator (sf2File.getSoundDesigner ());
         metadata.setCreationDateTime (sf2File.getParsedCreationDate ());
         metadata.setDescription (description);
+    }
+
+
+    /**
+     * The name of a preset has at most 19 characters in a SoundFont, longer names are cut off (e.g.
+     * 'PAD Poly800 Better' for the file 'PAD Poly800 Better Than a 106.sf2'). Libraries with one
+     * preset per file name the file and often leave the stored name as it was (e.g. 'Organ2' for
+     * 'BASS M1 Organ2.sf2'). Therefore, the file name is the name of the preset if the file
+     * contains only this preset.
+     *
+     * @param presetName The name of the preset as stored in the SoundFont
+     * @param sf2FileName The name of the SoundFont file without the file ending
+     * @return The name to use
+     */
+    private static String getFullPresetName (final String presetName, final String sf2FileName)
+    {
+        final String fileName = sf2FileName.trim ();
+        return fileName.isEmpty () ? presetName : fileName;
     }
 
 
@@ -282,6 +323,68 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
             if (filterOpt.isPresent ())
                 filterOpt.get ().getCutoffVelocityModulator ().setDepth (Math.clamp (cutoffAmount / -2400.0, -1, 1));
         }
+
+        parseModWheelModulators (zone, presetModulators, instrumentModulators);
+    }
+
+
+    /**
+     * Parse the modulators which control the depth of the oscillators with the modulation wheel.
+     * The default modulator of the specification (50 cent vibrato) applies unless the instrument
+     * zone contains an identical modulator. The modulators of the preset zone are added to the ones
+     * of the instrument zone.
+     *
+     * @param zone The zone to which to apply the modulation
+     * @param presetModulators The modulators of the preset zone
+     * @param instrumentModulators The modulators of the instrument zone
+     */
+    private static void parseModWheelModulators (final ISampleZone zone, final List<Sf2Modulator> presetModulators, final List<Sf2Modulator> instrumentModulators)
+    {
+        final List<Sf2Modulator> modulators = new ArrayList<> ();
+        boolean isDefaultReplaced = false;
+        for (final Sf2Modulator modulator: instrumentModulators)
+            if (modulator.isMidiController (Sf2Modulator.MOD_WHEEL_CC))
+            {
+                modulators.add (modulator);
+                isDefaultReplaced |= modulator.isIdentical (Sf2Modulator.DEFAULT_MOD_WHEEL_TO_VIBRATO);
+            }
+        if (!isDefaultReplaced)
+            modulators.add (Sf2Modulator.DEFAULT_MOD_WHEEL_TO_VIBRATO);
+        for (final Sf2Modulator modulator: presetModulators)
+            if (modulator.isMidiController (Sf2Modulator.MOD_WHEEL_CC))
+                modulators.add (modulator);
+
+        // Only a plain positive unipolar linear modulation adds a depth
+        int pitchAmount = 0;
+        int volumeAmount = 0;
+        int cutoffAmount = 0;
+        for (final Sf2Modulator modulator: modulators)
+        {
+            if (modulator.getAmountSourceOperand () != 0 || modulator.getTransformOperand () != 0 || modulator.isBipolar () || modulator.isNegativeDirection () || modulator.getSourceType () != Sf2Modulator.SOURCE_TYPE_LINEAR)
+                continue;
+            switch (modulator.getDestinationGenerator ())
+            {
+                case Generator.VIB_LFO_TO_PITCH:
+                    pitchAmount += modulator.getModulationAmount ();
+                    break;
+                case Generator.MOD_LFO_TO_VOLUME:
+                    volumeAmount += modulator.getModulationAmount ();
+                    break;
+                case Generator.MOD_LFO_TO_FILTER_CUTOFF:
+                    cutoffAmount += modulator.getModulationAmount ();
+                    break;
+                default:
+                    // Not supported
+                    break;
+            }
+        }
+
+        // Pitch and cutoff are given in cent, the volume in centibels
+        zone.getPitchLfoModulator ().getDepthModWheelModulator ().setDepth (Math.clamp (pitchAmount / (double) IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1));
+        zone.getAmplitudeLfoModulator ().getDepthModWheelModulator ().setDepth (Math.clamp (volumeAmount / (double) ILfoModulator.MAX_VOLUME_DEPTH / 10.0, -1, 1));
+        final Optional<IFilter> filterOpt = zone.getFilter ();
+        if (filterOpt.isPresent ())
+            filterOpt.get ().getCutoffLfoModulator ().getDepthModWheelModulator ().setDepth (Math.clamp (cutoffAmount / (double) IEnvelope.MAX_ENVELOPE_DEPTH, -1, 1));
     }
 
 
@@ -293,17 +396,17 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
 
 
     /**
-     * Get the modulators with a specific source.
+     * Get the modulators with a specific general controller (e.g. velocity) as the source.
      *
      * @param modulators The modulators to filter
-     * @param modulatorID The ID of the source modulator
+     * @param modulatorID The ID of the general controller
      * @return The matching modulators
      */
     private static List<Sf2Modulator> filterModulators (final List<Sf2Modulator> modulators, final Integer modulatorID)
     {
         final List<Sf2Modulator> result = new ArrayList<> ();
         for (final Sf2Modulator modulator: modulators)
-            if (modulator.getControllerSource () == modulatorID.intValue ())
+            if (modulator.isGeneralController (modulatorID.intValue ()))
                 result.add (modulator);
         return result;
     }
@@ -402,7 +505,78 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
             group.setSampleZones (resultSamples);
         }
 
+        ensureUniqueSampleNames (groups);
         return groups;
+    }
+
+
+    /**
+     * Zones which play the same audio get the same sample data object, which allows the creators to
+     * store the audio only once. This needs to happen after the left and right samples were
+     * combined since this modifies the sample data.
+     *
+     * @param groups The groups with the combined samples
+     * @param sharedSampleData The already known sample data of the SoundFont
+     * @return The groups for convenience
+     */
+    private static List<IGroup> shareSampleData (final List<IGroup> groups, final Map<String, Sf2SampleData> sharedSampleData)
+    {
+        for (final IGroup group: groups)
+            for (final ISampleZone zone: group.getSampleZones ())
+                if (zone.getSampleData ().orElse (null) instanceof final Sf2SampleData sampleData)
+                    zone.setSampleData (sharedSampleData.computeIfAbsent (getSampleKey (sampleData), _ -> sampleData));
+        return groups;
+    }
+
+
+    /**
+     * Combining the names of a left and right sample to their common prefix can result in the same
+     * name for different stereo samples, e.g. 'C35 C1 A-L' and 'C35 R C1 A' become 'C35' for all
+     * key ranges. Since the name is used as the file name of the sample, all zones would refer to
+     * the same sample file. In that case the name of the left sample is used instead, without a
+     * trailing left channel marker like '-L', '_L', ' Left' or '(L)'.
+     *
+     * @param groups The groups with the combined samples
+     */
+    private static void ensureUniqueSampleNames (final List<IGroup> groups)
+    {
+        final Map<String, Set<String>> samplesByName = new HashMap<> ();
+        for (final IGroup group: groups)
+            for (final ISampleZone zone: group.getSampleZones ())
+                if (zone.getSampleData ().orElse (null) instanceof final Sf2SampleData sampleData)
+                    samplesByName.computeIfAbsent (zone.getName (), _ -> new HashSet<> ()).add (getSampleKey (sampleData));
+
+        for (final IGroup group: groups)
+            for (final ISampleZone zone: group.getSampleZones ())
+                if (zone.getSampleData ().orElse (null) instanceof final Sf2SampleData sampleData && samplesByName.get (zone.getName ()).size () > 1)
+                    zone.setName (removeLeftMarker (sampleData.getSample ().getName ()));
+    }
+
+
+    /**
+     * Remove a trailing left channel marker like '-L', '_L', ' Left' or '(L)' from a sample name.
+     *
+     * @param name The name of a left channel sample
+     * @return The name without the marker or the unchanged name if there is no marker or nothing
+     *         would be left
+     */
+    private static String removeLeftMarker (final String name)
+    {
+        final String result = name.replaceFirst ("(?:[ _.-]+(?:L|Left|LEFT)|\\s*\\((?:L|Left|LEFT)\\))$", "").trim ();
+        return result.isEmpty () ? name : result;
+    }
+
+
+    /**
+     * Create a key which identifies the left and right sample of a sample data. A sample which is
+     * used in several zones results in the same key.
+     *
+     * @param sampleData The sample data
+     * @return The key
+     */
+    private static String getSampleKey (final Sf2SampleData sampleData)
+    {
+        return sampleData.getSample ().getSampleIndex () + "/" + sampleData.getRightSample ().getSampleIndex ();
     }
 
 
@@ -909,12 +1083,11 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
                     final ILfoModulator cutoffLfoModulator = filter.getCutoffLfoModulator ();
                     final int modLfoToCutoff = generators.getSignedValue (Generator.MOD_LFO_TO_FILTER_CUTOFF).intValue ();
                     cutoffLfoModulator.setDepth (modLfoToCutoff / (double) IEnvelope.MAX_ENVELOPE_DEPTH);
-                    if (modLfoToCutoff != 0)
-                    {
-                        final ILfo cutoffLfo = cutoffLfoModulator.getSource ();
-                        cutoffLfo.setRate (Generator.centsToFrequency (generators.getSignedValue (Generator.FREQ_MOD_LFO).intValue ()));
-                        cutoffLfo.setDelay (convertEnvelopeTime (generators.getSignedValue (Generator.DELAY_MOD_LFO)));
-                    }
+                    // The oscillator is read even without a depth since the modulation wheel can
+                    // add one, see parseModulators
+                    final ILfo cutoffLfo = cutoffLfoModulator.getSource ();
+                    cutoffLfo.setRate (Generator.centsToFrequency (generators.getSignedValue (Generator.FREQ_MOD_LFO).intValue ()));
+                    cutoffLfo.setDelay (convertEnvelopeTime (generators.getSignedValue (Generator.DELAY_MOD_LFO)));
 
                     zone.setFilter (filter);
                 }
@@ -942,12 +1115,11 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
             final ILfoModulator pitchLfoModulator = zone.getPitchLfoModulator ();
             final int vibLfoDepth = generators.getSignedValue (Generator.VIB_LFO_TO_PITCH).intValue ();
             pitchLfoModulator.setDepth (vibLfoDepth / (double) IEnvelope.MAX_ENVELOPE_DEPTH);
-            if (vibLfoDepth != 0)
-            {
-                final ILfo pitchLfo = pitchLfoModulator.getSource ();
-                pitchLfo.setRate (Generator.centsToFrequency (generators.getSignedValue (Generator.FREQ_VIB_LFO).intValue ()));
-                pitchLfo.setDelay (convertEnvelopeTime (generators.getSignedValue (Generator.DELAY_VIB_LFO)));
-            }
+            // The oscillator is read even without a depth since the modulation wheel can add one,
+            // see parseModulators
+            final ILfo pitchLfo = pitchLfoModulator.getSource ();
+            pitchLfo.setRate (Generator.centsToFrequency (generators.getSignedValue (Generator.FREQ_VIB_LFO).intValue ()));
+            pitchLfo.setDelay (convertEnvelopeTime (generators.getSignedValue (Generator.DELAY_VIB_LFO)));
 
             // The modulation low frequency oscillator to volume maps to the amplitude modulation
             // (tremolo). Its waveform is always a triangle and the depth is given in centi-bels.
@@ -955,12 +1127,11 @@ public class Sf2Detector extends AbstractDetector<Sf2DetectorUI>
             final int modLfoToVolume = generators.getSignedValue (Generator.MOD_LFO_TO_VOLUME).intValue ();
             // Input is in deci-bels
             amplitudeLfoModulator.setDepth (modLfoToVolume / (double) ILfoModulator.MAX_VOLUME_DEPTH / 10.0);
-            if (modLfoToVolume != 0)
-            {
-                final ILfo amplitudeLfo = amplitudeLfoModulator.getSource ();
-                amplitudeLfo.setRate (Generator.centsToFrequency (generators.getSignedValue (Generator.FREQ_MOD_LFO).intValue ()));
-                amplitudeLfo.setDelay (convertEnvelopeTime (generators.getSignedValue (Generator.DELAY_MOD_LFO)));
-            }
+            // The oscillator is read even without a depth since the modulation wheel can add one,
+            // see parseModulators
+            final ILfo amplitudeLfo = amplitudeLfoModulator.getSource ();
+            amplitudeLfo.setRate (Generator.centsToFrequency (generators.getSignedValue (Generator.FREQ_MOD_LFO).intValue ()));
+            amplitudeLfo.setDelay (convertEnvelopeTime (generators.getSignedValue (Generator.DELAY_MOD_LFO)));
 
             return Optional.of (zone);
         }

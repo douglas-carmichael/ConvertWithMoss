@@ -92,6 +92,77 @@ public class DecentSamplerTag
     public static final String                    BINDING              = "binding";
     /** The parameter attribute of a binding. */
     public static final String                    BINDING_PARAMETER    = "parameter";
+    /** The type attribute of a binding. */
+    public static final String                    BINDING_TYPE         = "type";
+    /** The level attribute of a binding. */
+    public static final String                    BINDING_LEVEL        = "level";
+    /** The position attribute of a binding. */
+    public static final String                    BINDING_POSITION     = "position";
+    /** The attribute of a binding which addresses a modulator by its position. */
+    public static final String                    MODULATOR_INDEX      = "modulatorIndex";
+    /** The attribute of a binding which addresses modulators by their tags. */
+    public static final String                    MODULATOR_TAGS       = "modulatorTags";
+    /** The translation attribute of a binding. */
+    public static final String                    TRANSLATION          = "translation";
+    /** The minimum output value of the translation of a binding. */
+    public static final String                    TRANSLATION_OUT_MIN  = "translationOutputMin";
+    /** The maximum output value of the translation of a binding. */
+    public static final String                    TRANSLATION_OUT_MAX  = "translationOutputMax";
+    /** The binding type which addresses a modulator. */
+    public static final String                    TYPE_MODULATOR       = "modulator";
+    /** The binding parameter for the modulation amount of a modulator. */
+    public static final String                    PARAMETER_MOD_AMOUNT = "MOD_AMOUNT";
+    /** The MIDI continuous controller tag. */
+    public static final String                    MIDI_CC              = "cc";
+    /** The number attribute of a MIDI continuous controller. */
+    public static final String                    MIDI_CC_NUMBER       = "number";
+    /** The MIDI note tag. */
+    public static final String                    MIDI_NOTE            = "note";
+    /** The note number attribute of a MIDI note. */
+    public static final String                    MIDI_NOTE_NUMBER     = "note";
+    /** The menu tag of the user interface. */
+    public static final String                    MENU                 = "menu";
+    /** The option tag of a menu. */
+    public static final String                    MENU_OPTION          = "option";
+    /** The name attribute of a menu option. */
+    public static final String                    MENU_OPTION_NAME     = "name";
+    /** The keyboard tag of the user interface. */
+    public static final String                    KEYBOARD             = "keyboard";
+    /** The color tag of the keyboard. */
+    public static final String                    KEYBOARD_COLOR       = "color";
+    /** The color attribute of a keyboard color. */
+    public static final String                    COLOR                = "color";
+    /** The translation which sends a fixed value. */
+    public static final String                    TRANSLATION_FIXED    = "fixed_value";
+    /** The fixed value of a translation. */
+    public static final String                    TRANSLATION_VALUE    = "translationValue";
+    /** The binding parameter which enables a group or tag. */
+    public static final String                    PARAMETER_ENABLED    = "ENABLED";
+    /** The binding parameter which enables a tag. */
+    public static final String                    PARAMETER_TAG_ON     = "TAG_ENABLED";
+    /** The binding type for general parameters. */
+    public static final String                    TYPE_GENERAL         = "general";
+    /** The binding type for amplitude parameters. */
+    public static final String                    TYPE_AMP             = "amp";
+    /** The binding level of a group. */
+    public static final String                    LEVEL_GROUP          = "group";
+    /** The binding level of a tag. */
+    public static final String                    LEVEL_TAG            = "tag";
+    /** The binding attribute which addresses a group by its index. */
+    public static final String                    GROUP_INDEX          = "groupIndex";
+    /** The binding attribute which addresses groups by their tags. */
+    public static final String                    GROUP_TAGS_ATTRIBUTE = "groupTags";
+    /** The binding attribute which contains the name of a tag. */
+    public static final String                    BINDING_IDENTIFIER   = "identifier";
+    /** The MIDI CC number of the modulation wheel. */
+    public static final int                       MOD_WHEEL_CC         = 1;
+    /**
+     * The tag of the vibrato oscillator of the user interface template which is controlled by the
+     * modulation wheel.
+     */
+    public static final String                    MOD_WHEEL_VIBRATO    = "modWheelVibrato";
+    /** The tag of the envelope which modulates the filter cutoff. */
+    public static final String                    FILTER_ENVELOPE      = "filterEnvelope";
     /** The tags tag. */
     public static final String                    TAGS                 = "tags";
     /** The tag tag. */
@@ -143,7 +214,9 @@ public class DecentSamplerTag
     public static final String                    GROUP_VOLUME         = "groupVolume";
     /** The pan offset of a group, which is added to the pan. */
     public static final String                    GROUP_PAN            = "groupPan";
-    /** The attribute which turns the amplitude envelope off, which plays the samples as one-shots. */
+    /**
+     * The attribute which turns the amplitude envelope off, which plays the samples as one-shots.
+     */
     public static final String                    AMP_ENV_ENABLED      = "ampEnvEnabled";
     /** The tags which stop a sample when a sample with one of them is triggered. */
     public static final String                    SILENCED_BY_TAGS     = "silencedByTags";

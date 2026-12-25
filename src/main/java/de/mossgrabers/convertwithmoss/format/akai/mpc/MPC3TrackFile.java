@@ -6,6 +6,8 @@ package de.mossgrabers.convertwithmoss.format.akai.mpc;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,13 +19,19 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
+import de.mossgrabers.convertwithmoss.core.INotifier;
 import de.mossgrabers.convertwithmoss.core.algorithm.MathUtils;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
+import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultLfo;
 import de.mossgrabers.tools.ui.Functions;
 
 
@@ -41,37 +49,46 @@ import de.mossgrabers.tools.ui.Functions;
  * times normalized logarithmically between 1 millisecond and 100 seconds, curves and the panorama
  * are stored in the range of [0..1], layer volumes are objects holding the gain coefficient, the
  * key-group pitch bend range is stored both as a fraction of an octave and as semitone integers,
- * and the root note of a sample lives in the metadata of its sample list entry.
+ * the root note of a layer is stored one higher than the MIDI note (0 uses the root note of the
+ * sample) while the sample list entry stores the MIDI note, and the played region of a layer is the
+ * one of its slice information.
  *
  * @author Jürgen Moßgraber
  */
 public class MPC3TrackFile
 {
     /** The format identifier in the first line of the file header. */
-    public static final String  HEADER_MAGIC      = "ACVS";
+    public static final String  HEADER_MAGIC          = "ACVS";
     /** The data type identifier in the third line of the file header. */
-    public static final String  HEADER_DATA_TYPE  = "SerialisableTrackData";
+    public static final String  HEADER_DATA_TYPE      = "SerialisableTrackData";
     /** The encoding identifier in the fourth line of the file header. */
-    public static final String  HEADER_ENCODING   = "json";
+    public static final String  HEADER_ENCODING       = "json";
     /** The suffix of the folder which holds the samples of a track. */
-    public static final String  TRACK_DATA_SUFFIX = "_[TrackData]";
+    public static final String  TRACK_DATA_SUFFIX     = "_[TrackData]";
 
-    private static final String TEMPLATE          = "de/mossgrabers/convertwithmoss/templates/mpc/keygroup-track-template.json";
-    private static final String VALUE0            = "value0";
+    private static final String TEMPLATE              = "de/mossgrabers/convertwithmoss/templates/mpc/keygroup-track-template.json";
+    private static final String VALUE0                = "value0";
     /** A track file always carries 128 instrument slots. */
-    private static final int    NUM_INSTRUMENTS   = 128;
+    private static final int    NUM_INSTRUMENTS       = 128;
 
-    private final ObjectMapper  mapper            = new ObjectMapper ();
+    private static final int    TRIGGER_MODE_ONE_SHOT = 0;
+    private static final int    TRIGGER_MODE_NOTE_OFF = 1;
+    private static final int    TRIGGER_MODE_NOTE_ON  = 2;
+
+    private final ObjectMapper  mapper                = new ObjectMapper ();
+    private final INotifier     notifier;
     private final int           layerLimit;
 
 
     /**
      * Constructor.
      *
+     * @param notifier Where to report errors
      * @param layerLimit The maximum number of layers of one key-group (4, or 8 from firmware 3.4)
      */
-    public MPC3TrackFile (final int layerLimit)
+    public MPC3TrackFile (final INotifier notifier, final int layerLimit)
     {
+        this.notifier = notifier;
         this.layerLimit = layerLimit;
     }
 
@@ -86,26 +103,65 @@ public class MPC3TrackFile
      */
     public TrackDocument create (final IMultisampleSource multisampleSource, final String sampleName) throws IOException
     {
-        final ObjectNode root = (ObjectNode) this.mapper.readTree (Functions.textFileFor (TEMPLATE));
+        final ObjectNode root = this.loadTemplate ();
         final ObjectNode dataNode = (ObjectNode) root.get ("data");
+        final ArrayNode samplesNode = (ArrayNode) dataNode.get ("samples");
+        final ObjectNode samplePrototype = samplesNode.get (0).deepCopy ();
+        samplesNode.removeAll ();
+        final int numKeygroups = this.fillTrack (dataNode, samplesNode, samplePrototype, multisampleSource, sampleName);
+        return new TrackDocument (root.toPrettyString (), numKeygroups);
+    }
+
+
+    /**
+     * Create a copy of the entry of the sample list of the track template. The template of a
+     * project contains no samples, therefore it uses this one.
+     *
+     * @return The sample list entry
+     * @throws IOException Could not load or parse the template
+     */
+    public ObjectNode createSamplePrototype () throws IOException
+    {
+        return this.loadTemplate ().get ("data").get ("samples").get (0).deepCopy ();
+    }
+
+
+    /**
+     * Fill a track node with a multi-sample. The node contains the 'SerialisableTrackData'
+     * structure of a key-group track, either the data node of a track file or a track of a project.
+     * Its instrument slots are replaced, the first instrument slot is the prototype for all slots.
+     * The samples are added to the given sample list: a track file contains its own sample list,
+     * while the tracks of a project (since MPC 3.10) have none and the project lists all samples.
+     *
+     * @param trackNode The track node to fill
+     * @param samplesNode The sample list to which to add the samples of the track
+     * @param samplePrototype The prototype for the entries of the sample list
+     * @param multisampleSource The multi-sample to store
+     * @param sampleName The name which prefixes the sample files
+     * @return The number of key-groups which are necessary to store the multi-sample, only the
+     *         first 128 are stored
+     */
+    public int fillTrack (final ObjectNode trackNode, final ArrayNode samplesNode, final ObjectNode samplePrototype, final IMultisampleSource multisampleSource, final String sampleName)
+    {
         final String name = multisampleSource.getName ();
-        dataNode.put ("name", name);
-        final ObjectNode programNode = (ObjectNode) dataNode.get ("program");
+        trackNode.put ("name", name);
+        final ObjectNode programNode = (ObjectNode) trackNode.get ("program");
         programNode.put ("name", name);
 
-        // The prototypes for the instrument slots and the sample list entries
+        // The prototype for the instrument slots
         final ObjectNode drumNode = (ObjectNode) programNode.get ("drum");
         final ArrayNode instrumentsNode = (ArrayNode) drumNode.get ("instruments");
         final ObjectNode instrumentPrototype = instrumentsNode.get (0).deepCopy ();
         instrumentsNode.removeAll ();
-        final ArrayNode samplesNode = (ArrayNode) dataNode.get ("samples");
-        final ObjectNode samplePrototype = samplesNode.get (0).deepCopy ();
-        samplesNode.removeAll ();
 
-        // Stack the zones of all groups into key-groups by their key range
+        // Stack the zones of all groups into key-groups by their key range and the settings which
+        // can
+        // only be set for the whole key-group
         final Map<String, List<List<ISampleZone>>> keygroupsMap = new LinkedHashMap<> ();
         final List<List<ISampleZone>> keygroups = new ArrayList<> ();
         final List<ISampleZone> allZones = new ArrayList<> ();
+        final Map<List<ISampleZone>, Integer> triggerModes = new IdentityHashMap<> ();
+        final MPCMuteGroups muteGroups = new MPCMuteGroups (multisampleSource);
         for (final IGroup group: multisampleSource.getNonEmptyGroups (false))
             for (final ISampleZone zone: group.getSampleZones ())
             {
@@ -117,18 +173,34 @@ public class MPC3TrackFile
                     zoneName = sampleName + "_" + zoneName;
                     zone.setName (zoneName);
                 }
-                allZones.add (zone);
 
-                final String rangeKey = limitToDefault (zone.getKeyLow (), 0) + "-" + limitToDefault (zone.getKeyHigh (), 127);
-                final List<List<ISampleZone>> stacks = keygroupsMap.computeIfAbsent (rangeKey, _ -> new ArrayList<> ());
+                final int triggerMode = getTriggerMode (group, zone);
+                String stackKey = limitToDefault (zone.getKeyLow (), 0) + "-" + limitToDefault (zone.getKeyHigh (), 127) + "-" + triggerMode + "-" + muteGroups.getMuteGroup (zone);
+                // Round robin and random zones are stacked into 1 key-group for each velocity
+                // range:
+                // the MPC picks one of the layers of a key-group
+                final boolean isSequence = zone.getPlayLogic () != PlayLogic.ALWAYS;
+                if (isSequence)
+                    stackKey += "-" + zone.getPlayLogic () + "-" + limitToDefault (zone.getVelocityLow (), 1) + "-" + limitToDefault (zone.getVelocityHigh (), 127);
+
+                final List<List<ISampleZone>> stacks = keygroupsMap.computeIfAbsent (stackKey, _ -> new ArrayList<> ());
                 List<ISampleZone> stack = stacks.isEmpty () ? null : stacks.get (stacks.size () - 1);
+                if (stack != null && isSequence && stack.size () >= this.layerLimit)
+                {
+                    // A 2nd key-group would play at the same time instead of continuing the
+                    // sequence
+                    this.notifier.logError ("IDS_MPC_MORE_THAN_N_LAYERS", Integer.toString (this.layerLimit), Integer.toString (zone.getKeyLow ()), Integer.toString (zone.getKeyHigh ()), Integer.toString (zone.getVelocityLow ()), Integer.toString (zone.getVelocityHigh ()));
+                    continue;
+                }
                 if (stack == null || stack.size () >= this.layerLimit)
                 {
                     stack = new ArrayList<> ();
                     stacks.add (stack);
                     keygroups.add (stack);
+                    triggerModes.put (stack, Integer.valueOf (triggerMode));
                 }
                 stack.add (zone);
+                allZones.add (zone);
             }
         final int numKeygroups = Math.min (keygroups.size (), NUM_INSTRUMENTS);
 
@@ -136,6 +208,12 @@ public class MPC3TrackFile
         // both as a fraction of an octave and as semitone integers
         final ObjectNode keygroupNode = (ObjectNode) programNode.get ("keygroup");
         keygroupNode.put ("numKeygroups", Math.max (1, numKeygroups));
+
+        // The envelopes and the filter are stored in the synthesizer section of each key-group,
+        // which is only used in legacy mode. Otherwise the MPC uses the one of the program
+        // (keygroup/synthSection) for all key-groups, as in the key-group track of the project
+        // template and in programs of the MPC Autosampler.
+        keygroupNode.put ("legacyMode", true);
         int bendUpCents = 200;
         int bendDownCents = 200;
         if (!allZones.isEmpty ())
@@ -152,12 +230,21 @@ public class MPC3TrackFile
         keygroupNode.put ("pitchBendPositiveRange", bendUpSemitones);
         keygroupNode.put ("pitchBendNegativeRange", bendDownSemitones);
 
+        // The share of the LFO amounts which is controlled by the modulation wheel; without any LFO
+        // modulation in the source the LFO settings of the template are kept
+        final boolean hasLfo = MPCLfo.hasLfo (multisampleSource);
+        if (hasLfo)
+            setWrappedValue (keygroupNode, "wheelToLfo", MPCLfo.getWheelShare (multisampleSource));
+
         // The used instrument slots carry the key-groups, the rest stays at the neutral prototype
         for (int i = 0; i < NUM_INSTRUMENTS; i++)
         {
             final ObjectNode instrumentNode = instrumentPrototype.deepCopy ();
             if (i < numKeygroups)
-                patchInstrument (instrumentNode, keygroups.get (i));
+            {
+                final List<ISampleZone> zones = keygroups.get (i);
+                this.patchInstrument (instrumentNode, zones, triggerModes.get (zones).intValue (), muteGroups.getMuteGroup (zones.get (0)), hasLfo);
+            }
             instrumentsNode.add (instrumentNode);
         }
 
@@ -170,14 +257,41 @@ public class MPC3TrackFile
                 sampleNode.put ("name", zoneName);
                 sampleNode.put ("path", zoneName + ".WAV");
                 final ObjectNode metadataNode = (ObjectNode) sampleNode.get ("metadata");
-                // The root note is strangely one more than the lower upper keys!
-                metadataNode.put ("rootNote", limitToDefault (zone.getKeyRoot (), limitToDefault (zone.getKeyLow (), 0)) + 1);
+                // Unlike the root note of a layer, the one of a sample is the MIDI note
+                metadataNode.put ("rootNote", limitToDefault (zone.getKeyRoot (), limitToDefault (zone.getKeyLow (), 0)));
                 metadataNode.put ("tune", 0.0);
                 samplesNode.add (sampleNode);
                 return sampleNode;
             });
 
-        return new TrackDocument (root.toPrettyString (), numKeygroups);
+        return keygroups.size ();
+    }
+
+
+    /**
+     * Get the trigger mode of a zone.
+     *
+     * @param group The group which contains the zone
+     * @param zone The zone
+     * @return 0 is one-shot, 1 is note-off and 2 is note-on
+     */
+    private static int getTriggerMode (final IGroup group, final ISampleZone zone)
+    {
+        if (group.getTrigger () == TriggerType.RELEASE || zone.getTrigger () == TriggerType.RELEASE)
+            return TRIGGER_MODE_NOTE_OFF;
+        return zone.isOneShot () ? TRIGGER_MODE_ONE_SHOT : TRIGGER_MODE_NOTE_ON;
+    }
+
+
+    /**
+     * Load the track template.
+     *
+     * @return The root node of the template
+     * @throws IOException Could not load or parse the template
+     */
+    private ObjectNode loadTemplate () throws IOException
+    {
+        return (ObjectNode) this.mapper.readTree (Functions.textFileFor (TEMPLATE));
     }
 
 
@@ -186,21 +300,32 @@ public class MPC3TrackFile
      *
      * @param instrumentNode The instrument node to patch
      * @param zones The zones which are stacked as the layers of the key-group
+     * @param triggerMode The trigger mode of the key-group
+     * @param muteGroup The mute group of the key-group, 0 if it is not in a mute group
+     * @param hasLfo True if the multi-sample source contains LFO modulations
      */
-    private static void patchInstrument (final ObjectNode instrumentNode, final List<ISampleZone> zones)
+    private void patchInstrument (final ObjectNode instrumentNode, final List<ISampleZone> zones, final int triggerMode, final int muteGroup, final boolean hasLfo)
     {
         final ISampleZone firstZone = zones.get (0);
         instrumentNode.put ("lowNote", limitToDefault (firstZone.getKeyLow (), 0));
         instrumentNode.put ("highNote", limitToDefault (firstZone.getKeyHigh (), 127));
         instrumentNode.put ("ignoreBaseNote", firstZone.getKeyTracking () == 0);
-        // 0 is one-shot, 1 is note-off and 2 is note-on
-        instrumentNode.put ("triggerMode", firstZone.isOneShot () ? 0 : 2);
+        instrumentNode.put ("triggerMode", triggerMode);
+        instrumentNode.put ("whichMuteGroup", muteGroup);
+        // The name 'zonePlayTime' is a typo in the format, it is the zone play type
+        instrumentNode.put ("zonePlayTime", ZonePlay.from (firstZone.getPlayLogic ()).ordinal ());
+        // The layers are cycled in their order
+        if (firstZone.getPlayLogic () == PlayLogic.ROUND_ROBIN)
+            zones.sort (Comparator.comparingInt (ISampleZone::getSequencePosition));
 
-        patchSynthSection ((ObjectNode) instrumentNode.get ("synthSection"), firstZone);
+        final ObjectNode synthNode = (ObjectNode) instrumentNode.get ("synthSection");
+        patchSynthSection (synthNode, firstZone);
+        if (hasLfo)
+            patchLfo (synthNode, firstZone);
 
         final ArrayNode layersNode = (ArrayNode) instrumentNode.get ("layersv");
         for (int i = 0; i < zones.size () && i < layersNode.size (); i++)
-            patchLayer ((ObjectNode) layersNode.get (i), zones.get (i));
+            this.patchLayer ((ObjectNode) layersNode.get (i), zones.get (i));
     }
 
 
@@ -210,7 +335,7 @@ public class MPC3TrackFile
      * @param layerNode The layer node to patch
      * @param zone The sample zone
      */
-    private static void patchLayer (final ObjectNode layerNode, final ISampleZone zone)
+    private void patchLayer (final ObjectNode layerNode, final ISampleZone zone)
     {
         layerNode.put ("active", true);
         layerNode.put ("sampleName", zone.getName ());
@@ -224,15 +349,21 @@ public class MPC3TrackFile
 
         layerNode.put ("pan", (Math.clamp (zone.getPanning (), -1.0d, 1.0d) + 1.0d) / 2.0d);
 
-        // Ensure that a root note is set, if this is not the case it is read from the WAV file
-        // which is not forced to contain a SMPL chunk!
-        // The root note is strangely one more than the lower upper keys!
-        layerNode.put ("rootNote", limitToDefault (zone.getKeyRoot (), limitToDefault (zone.getKeyLow (), 0)) + 1);
+        final MPCLayerTuning layerTuning = MPCLayerTuning.create (zone, this.notifier);
 
-        final double tuneSemitones = zone.getTuning ();
+        // Ensure that a root note is set, if this is not the case it is read from the WAV file
+        // which is not forced to contain a SMPL chunk! The root note of a layer is stored one
+        // higher than the MIDI note since 0 means to use the root note of the sample.
+        layerNode.put ("rootNote", layerTuning.rootNote () + 1);
+
+        // The pitch in semitones needs to be consistent with the coarse (-36..36 semitones) and
+        // fine (-99..99 cents) tuning
+        final double tuneSemitones = layerTuning.tuning ();
         final int coarseTune = (int) Math.round (tuneSemitones);
+        final int fineTune = (int) Math.round ((tuneSemitones - coarseTune) * 100.0);
         layerNode.put ("coarseTune", coarseTune);
-        layerNode.put ("fineTune", (int) Math.round ((tuneSemitones - coarseTune) * 100.0));
+        layerNode.put ("fineTune", fineTune);
+        layerNode.put ("pitch", coarseTune + fineTune / 100.0);
 
         layerNode.put ("velocityStart", limitToDefault (zone.getVelocityLow (), 1));
         layerNode.put ("velocityEnd", limitToDefault (zone.getVelocityHigh (), 127));
@@ -241,10 +372,15 @@ public class MPC3TrackFile
         layerNode.put ("direction", zone.isReversed () ? 1 : 0);
         layerNode.put ("keyTrackEnable", zone.getKeyTracking () != 0);
 
+        // The MPC only plays the region of the slice information if the slice is set to 'Pad'
+        // (129).
+        // 'All' (128) always plays the full sample. 'sampleStart' and 'sampleEnd' are not used for
+        // playback
+        layerNode.put ("sliceIndex", 129);
         final List<ISampleLoop> loops = zone.getLoops ();
         final ObjectNode sliceInfoNode = (ObjectNode) layerNode.get ("sliceInfo");
-        sliceInfoNode.put ("Start", zone.getStart ());
-        sliceInfoNode.put ("End", zone.getStop ());
+        sliceInfoNode.put ("Start", Math.max (0, zone.getStart ()));
+        sliceInfoNode.put ("End", getStop (zone));
         if (loops.isEmpty ())
             return;
 
@@ -307,6 +443,32 @@ public class MPC3TrackFile
 
 
     /**
+     * Patch the first LFO of the synthesizer section of an instrument slot with the LFO settings of
+     * a zone. The second LFO is not used by the key-group.
+     *
+     * @param synthNode The synthesizer section node to patch
+     * @param zone The sample zone
+     */
+    private static void patchLfo (final ObjectNode synthNode, final ISampleZone zone)
+    {
+        final JsonNode lfoDataNode = synthNode.get ("lfoData");
+        if (lfoDataNode == null || !(lfoDataNode.get (VALUE0) instanceof final ObjectNode lfoNode))
+            return;
+
+        final Optional<ILfo> lfoOpt = MPCLfo.getLfo (zone);
+        final ILfo lfo = lfoOpt.isPresent () ? lfoOpt.get () : new DefaultLfo ();
+        lfoNode.put ("lfoPitch", MPCLfo.getAmount (zone.getPitchLfoModulator (), MPCLfo.PITCH_SCALE));
+        lfoNode.put ("lfoAmpLevel", MPCLfo.getAmount (zone.getAmplitudeLfoModulator (), MPCLfo.VOLUME_SCALE));
+        // value0 is the amount for filter 1, value1 for filter 2
+        setWrappedValue (lfoNode, "lfoFilterCutOff", MPCLfo.getCutoffAmount (zone));
+        lfoNode.put ("lfoWaveformType", MPCLfo.fromWaveform (lfo.getWaveform ()));
+        lfoNode.put ("lfoRate", MPCLfo.hertzToRate (lfo.getRate ()));
+        lfoNode.put ("lfoSync", 0);
+        lfoNode.put ("lfoReset", lfo.isKeySync ());
+    }
+
+
+    /**
      * Patch an envelope node. Only the parameters which the model carries are overwritten, the rest
      * keeps the values of the template. All parameters are wrapped in 'value0' objects, the times
      * are normalized logarithmically.
@@ -363,6 +525,32 @@ public class MPC3TrackFile
     private static double normalizeLogarithmicEnvTimeValue (final double value, final double minimum, final double maximum)
     {
         return Math.log (Math.clamp (value, minimum, maximum) / minimum) / Math.log (maximum / minimum);
+    }
+
+
+    /**
+     * Get the end of the played region of a zone. If it is not set, the length of the sample is
+     * used.
+     *
+     * @param zone The sample zone
+     * @return The end of the played region in sample frames
+     */
+    private static int getStop (final ISampleZone zone)
+    {
+        final int stop = zone.getStop ();
+        if (stop > 0)
+            return stop;
+        final Optional<ISampleData> sampleData = zone.getSampleData ();
+        if (sampleData.isPresent ())
+            try
+            {
+                return Math.max (0, sampleData.get ().getAudioMetadata ().getNumberOfSamples ());
+            }
+            catch (final IOException _)
+            {
+                // Fall through
+            }
+        return 0;
     }
 
 

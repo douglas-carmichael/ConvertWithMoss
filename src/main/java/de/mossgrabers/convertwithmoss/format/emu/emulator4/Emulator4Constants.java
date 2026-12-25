@@ -38,8 +38,21 @@ public class Emulator4Constants
     protected static final int     NAME_LENGTH                = 16;
     /** The size of a TOC entry. */
     protected static final int     TOC_ENTRY_SIZE             = 32;
-    /** The size of the E4Ma multimap chunk. */
+    /**
+     * The size of the E4Ma multimap data without the 2 byte chunk index, as listed in the table of
+     * contents.
+     */
     protected static final int     E4MA_SIZE                  = 256;
+    /** The number of MIDI channels in the multimap: A1-A16 and B1-B16. */
+    protected static final int     MULTIMAP_CHANNELS          = 32;
+    /** The size of one channel entry in the multimap. */
+    protected static final int     MULTIMAP_ENTRY_SIZE        = 8;
+    /** The offset of the name of the multisetup in the master setup. */
+    protected static final int     MSETUP_NAME_OFFSET         = 2;
+    /** The offset of the 32 channel records in the master setup. */
+    protected static final int     MSETUP_CHANNELS_OFFSET     = 0x16;
+    /** The size of one channel record in the master setup. */
+    protected static final int     MSETUP_CHANNEL_SIZE        = 32;
     /** The size of an E3S1 sample header: 2 bytes sample index + the 92 byte EOS sample struct. */
     protected static final int     SAMPLE_HEADER_SIZE         = 94;
     /** The size of the EOS sample struct; all start/end/loop offsets are relative to its start. */
@@ -54,6 +67,22 @@ public class Emulator4Constants
     protected static final int     PZT_AMPLITUDE_ENVELOPE     = 0;
     /** The offset of the filter envelope inside the primary zone table. */
     protected static final int     PZT_FILTER_ENVELOPE        = 14;
+    /** The offset of the auxiliary envelope inside the primary zone table. */
+    protected static final int     PZT_AUX_ENVELOPE           = 28;
+    /** The offset of LFO 1 inside the primary zone table. */
+    protected static final int     PZT_LFO1                   = 42;
+    /** The offset of LFO 2 inside the primary zone table. */
+    protected static final int     PZT_LFO2                   = 50;
+    /** The offset of the rate inside an LFO. */
+    protected static final int     LFO_RATE                   = 0;
+    /** The offset of the wave shape inside an LFO. */
+    protected static final int     LFO_SHAPE                  = 1;
+    /** The offset of the delay inside an LFO. */
+    protected static final int     LFO_DELAY                  = 2;
+    /** The offset of the variation inside an LFO. */
+    protected static final int     LFO_VARIATION              = 3;
+    /** The offset of the free run flag inside an LFO (0 = key sync). */
+    protected static final int     LFO_FREE_RUN               = 4;
     /** The stages of an envelope: attack 1 and 2, decay 1 and 2, release 1 and 2. */
     protected static final int     NUM_ENVELOPE_STAGES        = 6;
     /** The offset of the modulation cord table inside a voice block. */
@@ -65,16 +94,27 @@ public class Emulator4Constants
 
     /** The maximum number of samples in a bank (S000-S999). */
     protected static final int     MAX_SAMPLES                = 1000;
+    /** The maximum sample memory of an Emulator IV in bytes (128 MB). */
+    protected static final long    MAX_SAMPLE_MEMORY          = 128L * 1024L * 1024L;
     /** The maximum number of presets in a bank (P000-P999). */
     protected static final int     MAX_PRESETS                = 1000;
 
     /** The 'forward loop on' bit of the sample options field. */
     protected static final int     OPTION_LOOP                = 0x0001;
+    /**
+     * The 'loop in release' bit of the sample options field, the same as on the Emulator III: the
+     * loop keeps playing during the release, otherwise the sample plays on behind the loop. Set on
+     * 482 of 484 looped mono samples of 24 factory and third party banks.
+     */
+    protected static final int     OPTION_LOOP_IN_RELEASE     = 0x0008;
     /** The 'sample holds its left channel' bit of the sample options field. */
     protected static final int     OPTION_CHANNEL_LEFT        = 0x0020;
     /** The sample options of a mono sample without a loop, which is a left channel only. */
     protected static final int     OPTIONS_MONO               = 0x0020;
-    /** The sample options of a mono sample with a forward loop. */
+    /**
+     * The sample options of a mono sample with a forward loop which stops at the release, add
+     * {@link #OPTION_LOOP_IN_RELEASE} for a loop which keeps playing.
+     */
     protected static final int     OPTIONS_MONO_LOOP          = 0x0031;
 
     /** The lowest filter cutoff frequency (cutoff byte 0). */
@@ -98,6 +138,8 @@ public class Emulator4Constants
     protected static final int     MOD_CORD_AMOUNT            = 2;
     /** The modulation source 'key', which the model converts into the cutoff key tracking. */
     protected static final int     MOD_SOURCE_KEY             = 0x08;
+    /** The modulation source 'key centered', which swings around the middle of the keyboard. */
+    protected static final int     MOD_SOURCE_KEY_CENTER      = 0x09;
     /** The modulation source 'filter envelope', which the model converts into a filter envelope. */
     protected static final int     MOD_SOURCE_FILTER_ENVELOPE = 0x50;
     /** The modulation destination 'filter frequency'. */
@@ -108,12 +150,25 @@ public class Emulator4Constants
     protected static final int     MOD_SOURCE_VELOCITY_FIRST  = 0x0A;
     /** The highest modulation source which is one of the velocity variants (subtract). */
     protected static final int     MOD_SOURCE_VELOCITY_LAST   = 0x0C;
+    /** The modulation source 'pitch wheel'. */
+    protected static final int     MOD_SOURCE_PITCH_WHEEL     = 0x10;
+    /** The lowest modulation source which is one of the auxiliary envelope variants (add). */
+    protected static final int     MOD_SOURCE_AUX_ENV_FIRST   = 0x58;
+    /** The highest modulation source which is one of the auxiliary envelope variants (subtract). */
+    protected static final int     MOD_SOURCE_AUX_ENV_LAST    = 0x5A;
+    /** The modulation destination 'pitch'. */
+    protected static final int     MOD_DEST_PITCH             = 0x30;
+    /** The pitch change of a cord with the full amount (+100%) into the pitch: 32 semi-tones. */
+    protected static final double  FULL_PITCH_CENTS           = 3200;
 
     /** The default velocity-to-amplitude modulation amount of the EOS factory cord set (~24%). */
     protected static final int     DEFAULT_VELOCITY_AMOUNT    = 0x1E;
     /** The default release rate of the EOS factory envelope. */
     protected static final int     DEFAULT_RELEASE_RATE       = 0x14;
-    /** The filter cutoff key tracking of a +100% Key-to-FilterFreq cord in octaves per octave. */
+    /**
+     * The filter cutoff key tracking of a +100% Key-to-FilterFreq cord in octaves per octave; the
+     * centered key source tracks twice as steeply.
+     */
     protected static final double  FULL_KEY_TRACKING          = 0.713;
 
     /** The fixed sample play-back rate of the EOS samplers, the reference of the pitch offset. */
@@ -314,23 +369,10 @@ public class Emulator4Constants
     public static final int        MOD_KEY_TRACKING_AMOUNT    = 26;
     /** The amount byte offset of the velocity-to-cutoff cord in the cord table. */
     public static final int        MOD_VELOCITY_CUTOFF_AMOUNT = 18;
-
-    /** The repeating 12 byte entry of the default E4Ma multimap (all presets on all channels). */
-    protected static final byte [] E4MA_ENTRY                 =
-    {
-        0x00,
-        0x00,
-        0x00,
-        0x01,
-        0x7F,
-        0x00,
-        (byte) 0xFF,
-        0x00,
-        0x00,
-        0x00,
-        (byte) 0xFF,
-        (byte) 0xFF
-    };
+    /**
+     * The amount byte offset of the pitch-wheel-to-pitch cord (the bend range) in the cord table.
+     */
+    public static final int        MOD_PITCH_WHEEL_AMOUNT     = 6;
 
     // The default 1366 byte 'Untitled MSetup' master setup block, captured from hardware-saved
     // banks (identical across all freshly created banks). The FORM size deliberately stops 4 bytes

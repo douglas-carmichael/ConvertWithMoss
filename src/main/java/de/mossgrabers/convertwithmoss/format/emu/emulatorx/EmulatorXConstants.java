@@ -13,11 +13,12 @@ import de.mossgrabers.convertwithmoss.core.model.IFilter;
 /**
  * Constants, chunk templates and conversion helpers for the E-mu Emulator X bank format. A bank
  * consists of an *.exb file which holds all presets and the list of the samples it uses, and a
- * sibling folder named 'SamplePool' which holds one *.ebl file per sample. Both file types use the
- * same IFF-like 'FORM E5B0TOC2' container with a table of contents of 78 byte entries. All numbers
- * are big-endian except the numeric fields of the sample header. The layout was reverse-engineered
- * from 14 banks and the meaning and ranges of the parameters come from the Emulator X and Emulator
- * X3 manuals; see documentation/design/EMULATORX_FORMAT.md for the details.
+ * sibling folder named 'SamplePool' which holds one *.ebl file per sample or a single *.ebl file
+ * which holds all samples. Both file types use the same IFF-like 'FORM E5B0' container with a
+ * 'TOC2' table of contents of 78 byte entries. All numbers are big-endian except the numeric fields
+ * of the sample header. The layout was reverse-engineered from 14 banks and the meaning and ranges
+ * of the parameters come from the Emulator X and Emulator X3 manuals; see
+ * documentation/design/EMULATORX_FORMAT.md for the details.
  *
  * @author Jürgen Moßgraber
  */
@@ -25,12 +26,18 @@ public class EmulatorXConstants
 {
     /** The magic tag of the outer chunk. */
     public static final String FORM_MAGIC              = "FORM";
-    /** The form type of an Emulator X file. */
+    /** The form type of an Emulator X file followed by the tag of its table of contents. */
     public static final String FORM_TYPE               = "E5B0TOC2";
+    /** The form type of an Emulator X file. */
+    public static final String FORM_ID                 = "E5B0";
+    /** The tag of the table of contents chunk. */
+    public static final String TOC_TAG                 = "TOC2";
     /** The tag of a preset chunk. */
     public static final String PRESET_TAG              = "E5P1";
     /** The tag of a sample link chunk, which references a file of the sample pool. */
     public static final String SAMPLE_LINK_TAG         = "E5SL";
+    /** The tag of a sample link chunk, which references a sample of the single sample pool file. */
+    public static final String SAMPLE_POOL_LINK_TAG    = "EXSL";
     /** The tag of a sample chunk, the single chunk of an *.ebl file. */
     public static final String SAMPLE_TAG              = "E5S1";
     /** The tag of a list chunk, which starts with a 4 character list type. */
@@ -83,9 +90,11 @@ public class EmulatorXConstants
     /** The infix between the bank name and the index in the name of a sample file. */
     public static final String SAMPLE_FILE_INFIX       = "SL";
 
+    /** The size of the header of a top-level chunk: the tag and the size. */
+    public static final int    TOP_CHUNK_HEADER_SIZE   = 8;
     /** The size of a table of contents entry. */
     public static final int    TOC_ENTRY_SIZE          = 78;
-    /** The offset of the first table of contents entry. */
+    /** The offset of the first table of contents entry, if it is the first top-level chunk. */
     public static final int    TOC_OFFSET              = 20;
     /** The number of bytes a chunk occupies in addition to the size stored in the contents. */
     public static final int    CHUNK_OVERHEAD          = 10;
@@ -100,16 +109,31 @@ public class EmulatorXConstants
     public static final int    PRESET_NUM_VOICES       = 132;
     /** The size of the voice header chunk. */
     public static final int    VOICE_HEADER_SIZE       = 16;
+    /** The offset of the pitch bend up range in semitones (float) inside the voice header. */
+    public static final int    VOICE_HEADER_BEND_UP    = 7;
+    /** The offset of the pitch bend down range in semitones (float) inside the voice header. */
+    public static final int    VOICE_HEADER_BEND_DOWN  = 11;
     /** The size of a window chunk. */
     public static final int    WINDOW_SIZE             = 8;
     /** The size of the oscillator chunk. */
     public static final int    OSCILLATOR_SIZE         = 50;
+    /**
+     * The offset of the sample offset in percent of the sample length (float) inside the oscillator
+     * chunk, where the playback starts.
+     */
+    public static final int    OSCILLATOR_SAMPLE_START = 10;
     /** The offset of the transpose in semitones inside the oscillator chunk. */
     public static final int    OSCILLATOR_TRANSPOSE    = 14;
     /** The offset of the coarse tuning in semitones inside the oscillator chunk. */
     public static final int    OSCILLATOR_COARSE_TUNE  = 15;
     /** The offset of the fine tuning in cents inside the oscillator chunk. */
     public static final int    OSCILLATOR_FINE_TUNE    = 16;
+    /**
+     * The offset of the Fixed Pitch Mode (1 = the keyboard does not transpose the voice) inside the
+     * oscillator chunk. Set in drum kits, effects and drones and in 'sfx:Dirt 1 NTP' of Orbit-3,
+     * which the name marks as non-transposing.
+     */
+    public static final int    OSCILLATOR_FIXED_PITCH  = 24;
     /** The size of the amplifier chunk. */
     public static final int    AMPLIFIER_SIZE          = 12;
     /** The offset of the volume inside the amplifier chunk. */
@@ -122,6 +146,8 @@ public class EmulatorXConstants
     public static final int    FILTER_TYPE             = 4;
     /** The offset of the normalized cutoff inside the filter chunk. */
     public static final int    FILTER_CUTOFF           = 5;
+    /** The offset of the gain (the resonance) in the range of 0..1 inside the filter chunk. */
+    public static final int    FILTER_GAIN             = 9;
     /** The size of an envelope chunk. */
     public static final int    ENVELOPE_SIZE           = 64;
     /** The offset of the first envelope stage. */
@@ -130,6 +156,28 @@ public class EmulatorXConstants
     public static final int    ENVELOPE_STAGE_SIZE     = 9;
     /** The number of stages of an envelope. */
     public static final int    ENVELOPE_NUM_STAGES     = 6;
+    /** The offset of the mode inside an envelope chunk. */
+    public static final int    ENVELOPE_MODE           = 8;
+    /** The envelope mode whose times are rates relative to the tempo ('Factory' in the display). */
+    public static final int    ENVELOPE_MODE_TEMPO     = 2;
+    /** The list type of the LFOs. */
+    public static final String LFO_LIST_TYPE           = "LFOL";
+    /** The tag of an LFO chunk. */
+    public static final String LFO_TAG                 = "E5LF";
+    /** The size of an LFO chunk. */
+    public static final int    LFO_SIZE                = 22;
+    /** The offset of the delay in seconds (float) inside an LFO chunk. */
+    public static final int    LFO_DELAY               = 4;
+    /** The offset of the rate in Hertz (float) inside an LFO chunk. */
+    public static final int    LFO_RATE                = 8;
+    /** The offset of the tempo note division inside an LFO chunk, used if synced to the tempo. */
+    public static final int    LFO_DIVISION            = 12;
+    /** The offset of the wave shape inside an LFO chunk. */
+    public static final int    LFO_SHAPE               = 13;
+    /** The offset of the key sync flag inside an LFO chunk. */
+    public static final int    LFO_KEY_SYNC            = 18;
+    /** The offset of the tempo sync (BPM) flag inside an LFO chunk. */
+    public static final int    LFO_TEMPO_SYNC          = 19;
     /** The size of a modulation cord chunk. */
     public static final int    CORD_SIZE               = 10;
     /** The number of modulation cords of a voice. */
@@ -164,11 +212,34 @@ public class EmulatorXConstants
     public static final int    CORD_DEST_VOLUME        = 0x40;
     /** The modulation destination of the filter cutoff. */
     public static final int    CORD_DEST_CUTOFF        = 0x38;
+    /** The modulation destination of the filter resonance. */
+    public static final int    CORD_DEST_RESONANCE     = 0x39;
+    /** The modulation destination of the pitch. */
+    public static final int    CORD_DEST_PITCH         = 0x30;
+    /** The modulation source of the key, which adds to the destination. */
+    public static final int    CORD_SOURCE_KEY         = 0x08;
+    /** The modulation source of the key, centered: it swings around the middle of the keyboard. */
+    public static final int    CORD_SOURCE_KEY_CENTER  = 0x09;
+    /** The modulation source of MIDI controller B, the standard control of the filter resonance. */
+    public static final int    CORD_SOURCE_MIDI_B      = 0x15;
+    /** The lowest modulation source which is one of the auxiliary envelope variants (add). */
+    public static final int    CORD_SOURCE_AUX_FIRST   = 0x58;
+    /** The highest modulation source which is one of the auxiliary envelope variants (subtract). */
+    public static final int    CORD_SOURCE_AUX_LAST    = 0x5A;
+    /**
+     * The filter cutoff key tracking of a +100% cord from the key to the cutoff in octaves per
+     * octave, the same as on the Emulator IV; the centered key source tracks twice as steeply.
+     */
+    public static final double FULL_KEY_TRACKING       = 0.713;
+    /** The pitch change of a cord with the full amount (+100%) into the pitch: 32 semi-tones. */
+    public static final double FULL_PITCH_CENTS        = 3200;
 
     /** The index of the amplitude envelope in the envelope list of a voice. */
     public static final int    ENVELOPE_AMPLITUDE      = 0;
     /** The index of the filter envelope in the envelope list of a voice. */
     public static final int    ENVELOPE_FILTER         = 1;
+    /** The index of the auxiliary envelope in the envelope list of a voice. */
+    public static final int    ENVELOPE_AUX            = 2;
 
     /** The filter type of the 'No Filter' setting, which bypasses the filter section. */
     public static final int    FILTER_TYPE_BYPASS      = 127;
@@ -253,6 +324,8 @@ public class EmulatorXConstants
     public static final int    SAMPLE_EXTRA_CHANNELS   = 113;
     /** The offset of the mask of the used channels inside the sample payload. */
     public static final int    SAMPLE_CHANNEL_MASK     = 114;
+    /** The offset of the number of bytes of one sample of one channel inside the sample payload. */
+    public static final int    SAMPLE_BYTES_PER_SAMPLE = 115;
     /** The offset of the comment inside the sample payload. */
     public static final int    SAMPLE_COMMENT          = 116;
     /** The offset of the trailer pointer inside the sample payload of a version 2 header. */
@@ -267,6 +340,8 @@ public class EmulatorXConstants
     public static final int    SAMPLE_TRAILER_SIZE     = 32;
     /** The number of bytes of one 16 bit sample frame of one channel. */
     public static final int    BYTES_PER_FRAME         = 2;
+    /** The number of bytes of one 32 bit floating-point sample frame of one channel. */
+    public static final int    BYTES_PER_FLOAT_FRAME   = 4;
 
     /**
      * The maximum number of presets of a bank. The real limit of the format is unknown, this is a
@@ -286,6 +361,40 @@ public class EmulatorXConstants
     private EmulatorXConstants ()
     {
         // Intentionally empty
+    }
+
+
+    /**
+     * Find the table of contents of an Emulator X file. It is the 'TOC2' chunk among the top-level
+     * chunks which follow the form type. Usually it is the first one, but banks which take their
+     * samples from a single sample pool file store an 'INFO' chunk in front of it.
+     *
+     * @param data The content of the file
+     * @return The offset of the first entry and the size of the table of contents in bytes, empty
+     *         if the file is not an Emulator X file or has no complete table of contents
+     */
+    public static Optional<int []> findTableOfContents (final byte [] data)
+    {
+        if (!hasTag (data, 0, FORM_MAGIC) || !hasTag (data, 8, FORM_ID))
+            return Optional.empty ();
+
+        long position = 12;
+        while (position + TOP_CHUNK_HEADER_SIZE <= data.length)
+        {
+            final int chunkStart = (int) position;
+            final long size = getU32BE (data, chunkStart + 4);
+            final long payload = position + TOP_CHUNK_HEADER_SIZE;
+            if (payload + size > data.length)
+                return Optional.empty ();
+            if (hasTag (data, chunkStart, TOC_TAG))
+                return Optional.of (new int []
+                {
+                    (int) payload,
+                    (int) size
+                });
+            position = payload + size;
+        }
+        return Optional.empty ();
     }
 
 

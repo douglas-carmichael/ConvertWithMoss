@@ -12,6 +12,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeSet;
 import java.util.zip.ZipOutputStream;
 
 import org.w3c.dom.Document;
@@ -22,14 +23,18 @@ import de.mossgrabers.convertwithmoss.core.INotifier;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractCreator;
 import de.mossgrabers.convertwithmoss.core.creator.DestinationAudioFormat;
+import de.mossgrabers.convertwithmoss.core.model.IAudioMetadata;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ILfoModulator;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
 import de.mossgrabers.convertwithmoss.core.settings.EmptySettingsUI;
@@ -48,20 +53,37 @@ import de.mossgrabers.tools.XMLUtils;
  */
 public class BlissCreator extends AbstractCreator<EmptySettingsUI>
 {
-    private static final String                   TAG_VALUE                = "value";
+    private static final String                    MOD_LFO                  = "mod_lfo";
+
+    private static final String                    TAG_VALUE                = "value";
+    private static final String                    TAG_SENSE                = "sense";
 
     // The version number to use: 3.20.0
-    private static final int                      BLISS_VERSION            = 0x32000;
+    private static final int                       BLISS_VERSION            = 0x31400;
 
-    private static final DestinationAudioFormat   DESTINATION_AUDIO_FORMAT = new DestinationAudioFormat (new int []
+    /**
+     * Bliss plays all samples at 44.1 kHz, whatever the rate of their FLAC file or of their zone
+     * is: samples with another rate play out of tune (or crash the plugin), therefore all samples
+     * are converted to 44.1 kHz.
+     */
+    private static final int                       SAMPLE_RATE              = 44100;
+
+    private static final DestinationAudioFormat    DESTINATION_AUDIO_FORMAT = new DestinationAudioFormat (new int []
     {
         16,
         24
-    }, 96000, false);
+    }, SAMPLE_RATE, true);
 
-    private static final Map<FilterType, Integer> FILTER_TYPE_MAP          = new EnumMap<> (FilterType.class);
+    private static final Map<FilterType, Integer>  FILTER_TYPE_MAP          = new EnumMap<> (FilterType.class);
+    private static final Map<LfoWaveform, Integer> LFO_WAVE_FORMS           = new EnumMap<> (LfoWaveform.class);
     static
     {
+        LFO_WAVE_FORMS.put (LfoWaveform.SINE, Integer.valueOf (0));
+        LFO_WAVE_FORMS.put (LfoWaveform.TRIANGLE, Integer.valueOf (1));
+        LFO_WAVE_FORMS.put (LfoWaveform.SAWTOOTH_UP, Integer.valueOf (2));
+        LFO_WAVE_FORMS.put (LfoWaveform.SQUARE, Integer.valueOf (3));
+        LFO_WAVE_FORMS.put (LfoWaveform.RANDOM, Integer.valueOf (4));
+
         FILTER_TYPE_MAP.put (FilterType.LOW_PASS, Integer.valueOf (1));
         FILTER_TYPE_MAP.put (FilterType.HIGH_PASS, Integer.valueOf (2));
         FILTER_TYPE_MAP.put (FilterType.BAND_PASS, Integer.valueOf (3));
@@ -94,6 +116,7 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
         final Element topElement = document.createElement (BlissTag.PROGRAM);
         document.appendChild (topElement);
 
+        this.recalculateSamplePositions (multisampleSource, SAMPLE_RATE);
         createPresetXML (document, topElement, multisampleSource);
         final Optional<String> xml = this.createXMLString (document);
         if (xml.isEmpty ())
@@ -110,6 +133,14 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
             this.storeSampleFiles (zos, null, multisampleSource);
         }
         this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsKeySwitches ()
+    {
+        return true;
     }
 
 
@@ -151,6 +182,8 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
             {
                 final Element programElement = XMLUtils.addElement (document, programsElement, BlissTag.PROGRAM);
                 final IMultisampleSource multisampleSource = i < sources.size () ? sources.get (i) : null;
+                if (multisampleSource != null)
+                    this.recalculateSamplePositions (multisampleSource, SAMPLE_RATE);
                 createPresetXML (document, programElement, multisampleSource);
                 this.programIndex = i;
                 if (multisampleSource != null)
@@ -183,6 +216,7 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
         int roundRobinGroup = 0;
         if (multisampleSource != null)
         {
+            final TreeSet<Integer> keySwitches = multisampleSource.getKeySwitches ();
             final Map<IGroup, Integer> roundRobinGroups = multisampleSource.getRoundRobinGroups ();
             for (final IGroup group: multisampleSource.getNonEmptyGroups (true))
             {
@@ -218,7 +252,16 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
                     // Randomly selected zones have no sequence position, therefore it is derived
                     // from the position of the zone inside of its group
                     final int sequencePosition = zone.getPlayLogic () == PlayLogic.RANDOM ? zonePosition + 1 : zone.getSequencePosition ();
-                    createSampleZone (document, roundRobinGroup, sequenceLength, sequencePosition, zonesElement, zone);
+                    final Element zoneElement = createSampleZone (document, roundRobinGroup, sequenceLength, sequencePosition, zonesElement, zone);
+                    // The zone plays only if its key-switch was the last one played in the range of
+                    // all key-switches, zones without a key-switch always play
+                    final int keySwitch = group.getKeySwitch ();
+                    if (keySwitch >= 0)
+                    {
+                        XMLUtils.setIntegerAttribute (zoneElement, "sw_last", keySwitch);
+                        XMLUtils.setIntegerAttribute (zoneElement, "sw_lokey", keySwitches.first ().intValue ());
+                        XMLUtils.setIntegerAttribute (zoneElement, "sw_hikey", keySwitches.last ().intValue ());
+                    }
                     zoneIndex++;
                 }
             }
@@ -236,9 +279,10 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
      * @param sequencePosition The position of the zone in the round-robin sequence
      * @param multisampleElement The element where to add the sample zone information
      * @param zone Where to get the sample zone info from
+     * @return The created zone element
      * @throws IOException Could not access the sample
      */
-    private static void createSampleZone (final Document document, final int roundRobinGroup, final int sequenceLength, final int sequencePosition, final Element multisampleElement, final ISampleZone zone) throws IOException
+    private static Element createSampleZone (final Document document, final int roundRobinGroup, final int sequenceLength, final int sequencePosition, final Element multisampleElement, final ISampleZone zone) throws IOException
     {
         final Element zoneElement = XMLUtils.addElement (document, multisampleElement, BlissTag.ZONE);
         zoneElement.setAttribute ("name", zone.getName () + ".wav");
@@ -248,9 +292,18 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
         if (sampleData.isEmpty ())
             throw new IOException ("Empty sample data in zone: " + zone.getName ());
 
-        XMLUtils.setIntegerAttribute (zoneElement, "num_samples", sampleData.get ().getAudioMetadata ().getNumberOfSamples ());
+        // The audio of a zone without a loop is converted to the sample rate of Bliss when it is
+        // written, see rewriteFile; the zones with a loop were already converted, see
+        // recalculateSamplePositions
+        final IAudioMetadata audioMetadata = sampleData.get ().getAudioMetadata ();
+        final long numSamples = (long) audioMetadata.getNumberOfSamples () * SAMPLE_RATE / audioMetadata.getSampleRate ();
+        XMLUtils.setIntegerAttribute (zoneElement, "num_samples", (int) numSamples);
+        XMLUtils.setIntegerAttribute (zoneElement, "sample_rate", SAMPLE_RATE);
         XMLUtils.setIntegerAttribute (zoneElement, "mp_gain", (int) Math.round (zone.getGain ()));
         XMLUtils.setDoubleAttribute (zoneElement, "vel_amp", zone.getAmplitudeVelocityModulator ().getDepth (), 2);
+        // Bliss reads a missing value as 1.0, which lets the velocity morph the parameters as well;
+        // only the modulation wheel morphs them, see applyLfo
+        XMLUtils.setDoubleAttribute (zoneElement, "vel_mod", 0.0, 1);
         XMLUtils.setIntegerAttribute (zoneElement, "mp_pan", (int) Math.round (zone.getPanning () * 100.0));
         final int trigger;
         if (zone.isOneShot ())
@@ -328,6 +381,7 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
 
         // Set filter
         final Optional<IFilter> filterOpt = zone.getFilter ();
+        ILfoModulator cutoffModulator = null;
         if (filterOpt.isPresent ())
         {
             final IFilter filter = filterOpt.get ();
@@ -341,7 +395,7 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
 
                 // The [0..1] value is first squared (x²) to give it a perceptual curve, then
                 // linearly mapped to 20 Hz – 22050 Hz
-                final double normalizedCutoff = Math.sqrt ((filter.getCutoff () - 20) / (22050.0 - 20.0));
+                final double normalizedCutoff = BlissLfoAmount.normalizeCutoff (filter.getCutoff ());
                 XMLUtils.setDoubleAttribute (cutoffElement, TAG_VALUE, normalizedCutoff, 8);
                 XMLUtils.setDoubleAttribute (resonanceElement, TAG_VALUE, filter.getResonance (), 8);
 
@@ -364,8 +418,23 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
 
                 XMLUtils.setIntegerAttribute (zoneElement, "flt1_boost", 0);
                 XMLUtils.setIntegerAttribute (zoneElement, "flt2_boost", 0);
+
+                cutoffModulator = filter.getCutoffLfoModulator ();
             }
         }
+
+        // There are 2 LFOs, the modulation wheel morphs their amount
+        int lfoIndex = 0;
+        final ILfoModulator ampModulator = zone.getAmplitudeLfoModulator ();
+        if (ampModulator.isActive ())
+            applyLfo (document, zoneElement, ++lfoIndex, ampModulator, BlissLfoAmount.DESTINATION_AMP, 0);
+        final ILfoModulator pitchModulator = zone.getPitchLfoModulator ();
+        if (pitchModulator.isActive ())
+            applyLfo (document, zoneElement, ++lfoIndex, pitchModulator, BlissLfoAmount.DESTINATION_PITCH, 0);
+        if (cutoffModulator != null && cutoffModulator.isActive () && lfoIndex < 2)
+            applyLfo (document, zoneElement, lfoIndex + 1, cutoffModulator, BlissLfoAmount.DESTINATION_CUTOFF, zone.getFilter ().get ().getCutoff ());
+
+        return zoneElement;
     }
 
 
@@ -435,6 +504,14 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
     }
 
 
+    private static double normalizeLfoTime (final double seconds)
+    {
+        if (seconds < 0)
+            return 0;
+        return Math.pow (seconds / 16.0, 0.25);
+    }
+
+
     // -1..1 (logarithmic..exponential) ->
     // 0..1 (0.0: concave (slow start, fast end), 0.5: linear, 1.0: convex (fast start, slow end))
     private static double normalizeSlope (final double value)
@@ -447,5 +524,42 @@ public class BlissCreator extends AbstractCreator<EmptySettingsUI>
     {
         final Element childElement = XMLUtils.addElement (document, parentElement, childElementName);
         XMLUtils.setDoubleAttribute (childElement, TAG_VALUE, value, 2);
+    }
+
+
+    /**
+     * Set the parameters of an LFO route. The modulation wheel morphs the amount of the route.
+     *
+     * @param document The XML document
+     * @param zoneElement The zone element
+     * @param lfoIndex The index of the LFO [1..2]
+     * @param modulator The LFO modulator
+     * @param destinationIndex The destination of the route
+     * @param cutoff The cutoff frequency of the filter in Hertz, only used for the cutoff
+     */
+    private static void applyLfo (final Document document, final Element zoneElement, final int lfoIndex, final ILfoModulator modulator, final int destinationIndex, final double cutoff)
+    {
+        XMLUtils.setIntegerAttribute (zoneElement, MOD_LFO + lfoIndex + "_dest", destinationIndex);
+        final Element amountElement = XMLUtils.addElement (document, zoneElement, MOD_LFO + lfoIndex + "_amt");
+        XMLUtils.setDoubleAttribute (amountElement, TAG_VALUE, BlissLfoAmount.toValue (destinationIndex, modulator.getDepth (), cutoff), 6);
+        XMLUtils.setDoubleAttribute (amountElement, TAG_SENSE, BlissLfoAmount.toSense (destinationIndex, modulator, cutoff), 6);
+
+        final ILfo lfo = modulator.getSource ();
+        XMLUtils.setIntegerAttribute (zoneElement, MOD_LFO + lfoIndex + "_type", LFO_WAVE_FORMS.getOrDefault (lfo.getWaveform (), Integer.valueOf (0)).intValue ());
+        setDoubleValueAttribute (document, zoneElement, MOD_LFO + lfoIndex + "_del", normalizeLfoTime (lfo.getDelay ()));
+        double startPhase = lfo.isKeySync () ? lfo.getStartPhase () : 1.0;
+        if (startPhase < 0)
+            startPhase = 1.0;
+        setDoubleValueAttribute (document, zoneElement, MOD_LFO + lfoIndex + "_phs", startPhase);
+        final Element rateElement = XMLUtils.addElement (document, zoneElement, MOD_LFO + lfoIndex + "_rat");
+        XMLUtils.setDoubleAttribute (rateElement, TAG_VALUE, lfoFrequencyToRate (lfo.getRate ()), 4);
+    }
+
+
+    private static double lfoFrequencyToRate (final double hz)
+    {
+        if (hz < 0)
+            return 0.7;
+        return 1 + (Math.log (hz / 220.5) / Math.log (2)) / 14;
     }
 }

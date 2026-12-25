@@ -22,31 +22,42 @@ import java.util.zip.GZIPOutputStream;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
+import de.mossgrabers.convertwithmoss.core.IInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.INotifier;
+import de.mossgrabers.convertwithmoss.core.IPerformanceSource;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
 import de.mossgrabers.convertwithmoss.core.algorithm.MathUtils;
 import de.mossgrabers.convertwithmoss.core.creator.AbstractWavCreator;
+import de.mossgrabers.convertwithmoss.core.detector.DefaultInstrumentSource;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.PlayLogic;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
+import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultLfo;
 import de.mossgrabers.tools.XMLUtils;
 
 
 /**
  * Creator for Akai MPC keygroup files. Keygroups have a description file and related samples in one
  * folder. A keygroup program offers up to 128 keygroups, and each keygroup can hold up to four
- * samples (Layers 1–4). This is a total of 512 samples.
+ * samples (Layers 1–4). This is a total of 512 samples. Performances and preset libraries are
+ * stored as MPC 3 projects with one key-group track for each instrument or multi-sample.
  *
  * @author Jürgen Moßgraber
  */
 public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 {
+    private static final String IDS_NOTIFY_STORING              = "IDS_NOTIFY_STORING";
+    private static final String IDS_MPC_MORE_THAN_128_KEYGROUPS = "IDS_MPC_MORE_THAN_128_KEYGROUPS";
+    private static final String TAG_FALSE                       = "False";
+
+
     private enum SamplePlay
     {
         ONE_SHOT,
@@ -88,7 +99,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         if (metadata.isEmpty ())
             return;
 
-        this.notifier.log ("IDS_NOTIFY_STORING", multiFile.getAbsolutePath ());
+        this.notifier.log (IDS_NOTIFY_STORING, multiFile.getAbsolutePath ());
         try (final FileWriter writer = new FileWriter (multiFile, StandardCharsets.UTF_8))
         {
             writer.write (metadata.get ());
@@ -96,6 +107,100 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
         // Store all samples - WAV ending needs to be upper case!
         this.writeSamples (sampleFolder, multisampleSource, ".WAV");
+
+        this.progress.notifyDone ();
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPresetLibraries ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void createPresetLibrary (final File destinationFolder, final List<IMultisampleSource> multisampleSources, final String libraryName) throws IOException
+    {
+        // Each multi-sample becomes one key-group track of a MPC 3 project, which receives on all
+        // MIDI channels like a new track
+        final List<IInstrumentSource> instruments = new ArrayList<> ();
+        for (final IMultisampleSource multisampleSource: multisampleSources)
+        {
+            final IInstrumentSource instrumentSource = new DefaultInstrumentSource (multisampleSource, IInstrumentSource.MIDI_CHANNEL_OMNI);
+            instrumentSource.setName (multisampleSource.getName ());
+            instruments.add (instrumentSource);
+        }
+        this.createProject (destinationFolder, libraryName, instruments);
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean supportsPerformances ()
+    {
+        return true;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void createPerformance (final File destinationFolder, final IPerformanceSource performanceSource) throws IOException
+    {
+        this.createProject (destinationFolder, performanceSource.getName (), performanceSource.getInstruments ());
+    }
+
+
+    /**
+     * Create a MPC 3 project file (*.xpj) with its sample folder. Each instrument becomes one
+     * key-group track.
+     *
+     * @param destinationFolder Where to store the project file
+     * @param name The name of the project
+     * @param instrumentSources The instruments to store, up to 128
+     * @throws IOException Could not store the file
+     */
+    private void createProject (final File destinationFolder, final String name, final List<IInstrumentSource> instrumentSources) throws IOException
+    {
+        List<IInstrumentSource> instruments = instrumentSources;
+        if (instruments.isEmpty ())
+            return;
+        final int numInstruments = instruments.size ();
+        if (numInstruments > MPC3ProjectFile.MAX_TRACKS)
+        {
+            instruments = instruments.subList (0, MPC3ProjectFile.MAX_TRACKS);
+            this.notifier.logError ("IDS_ERR_LIMITED_INSTRUMENTS", Integer.toString (MPC3ProjectFile.MAX_TRACKS), Integer.toString (numInstruments));
+        }
+
+        final String projectName = SafeFileNames.create (name);
+        final File projectFile = this.createUniqueFilename (destinationFolder, projectName, "xpj");
+
+        // The samples of all tracks live in one folder next to the project file - WAV ending needs
+        // to be upper case!
+        final String projectFileName = projectFile.getName ();
+        final File projectDataFolder = new File (destinationFolder, projectFileName.substring (0, projectFileName.length () - ".xpj".length ()) + MPC3ProjectFile.PROJECT_DATA_SUFFIX);
+        safeCreateDirectory (projectDataFolder);
+
+        final MPC3ProjectFile project = new MPC3ProjectFile (this.notifier);
+        for (final IInstrumentSource instrumentSource: instruments)
+        {
+            if (this.isCancelled ())
+                return;
+
+            instrumentSource.clipKeyRange ();
+            final int numKeygroups = project.addTrack (instrumentSource);
+            if (numKeygroups > 128)
+                this.notifier.logError (IDS_MPC_MORE_THAN_128_KEYGROUPS, Integer.toString (numKeygroups));
+
+            // The samples are written before the next track is added, since a multi-sample used
+            // by several instruments gets other sample names for each track
+            this.writeSamples (projectDataFolder, instrumentSource.getMultisampleSource (), ".WAV");
+        }
+
+        this.notifier.log (IDS_NOTIFY_STORING, projectFile.getAbsolutePath ());
+        writeJsonFile (projectFile, MPC3ProjectFile.HEADER_DATA_TYPE, MPCKeygroupConstants.PROJECT_FILE_VERSION, MPCKeygroupConstants.PROJECT_PLATFORM, project.createJson ());
 
         this.progress.notifyDone ();
     }
@@ -113,25 +218,12 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         final String sampleName = SafeFileNames.create (multisampleSource.getName ());
         final File multiFile = this.createUniqueFilename (destinationFolder, sampleName, "xty");
 
-        final MPC3TrackFile.TrackDocument document = new MPC3TrackFile (this.settingsConfiguration.getLayerLimit ()).create (multisampleSource, sampleName);
+        final MPC3TrackFile.TrackDocument document = new MPC3TrackFile (this.notifier, this.settingsConfiguration.getLayerLimit ()).create (multisampleSource, sampleName);
         if (document.numKeygroups () > 128)
-            this.notifier.logError ("IDS_MPC_MORE_THAN_128_KEYGROUPS", Integer.toString (document.numKeygroups ()));
+            this.notifier.logError (IDS_MPC_MORE_THAN_128_KEYGROUPS, Integer.toString (document.numKeygroups ()));
 
-        this.notifier.log ("IDS_NOTIFY_STORING", multiFile.getAbsolutePath ());
-        try (final Writer writer = new OutputStreamWriter (new GZIPOutputStream (new FileOutputStream (multiFile)), StandardCharsets.UTF_8))
-        {
-            writer.write (MPC3TrackFile.HEADER_MAGIC);
-            writer.write ('\n');
-            writer.write (MPCKeygroupConstants.TRACK_FILE_VERSION);
-            writer.write ('\n');
-            writer.write (MPC3TrackFile.HEADER_DATA_TYPE);
-            writer.write ('\n');
-            writer.write (MPC3TrackFile.HEADER_ENCODING);
-            writer.write ('\n');
-            writer.write (MPCKeygroupConstants.TRACK_FILE_PLATFORM);
-            writer.write ('\n');
-            writer.write (document.json ());
-        }
+        this.notifier.log (IDS_NOTIFY_STORING, multiFile.getAbsolutePath ());
+        writeJsonFile (multiFile, MPC3TrackFile.HEADER_DATA_TYPE, MPCKeygroupConstants.TRACK_FILE_VERSION, MPCKeygroupConstants.TRACK_FILE_PLATFORM, document.json ());
 
         // The samples live in a folder next to the track file - WAV ending needs to be upper case!
         final String trackFileName = multiFile.getName ();
@@ -140,6 +232,40 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         this.writeSamples (trackDataFolder, multisampleSource, ".WAV");
 
         this.progress.notifyDone ();
+    }
+
+
+    /**
+     * Write a MPC 3 JSON file (track or project): a GZIP compressed text with 5 header lines
+     * followed by the JSON document. The compressed data is flushed after the header and at the
+     * end, as in the files written by the MPC. Without it MPC 3.11 fails to open some of the files,
+     * depending on how their data happens to be compressed.
+     *
+     * @param file The file to write
+     * @param dataType The data type of the header
+     * @param version The firmware version of the header
+     * @param platform The platform of the header
+     * @param json The JSON document
+     * @throws IOException Could not store the file
+     */
+    private static void writeJsonFile (final File file, final String dataType, final String version, final String platform, final String json) throws IOException
+    {
+        try (final Writer writer = new OutputStreamWriter (new GZIPOutputStream (new FileOutputStream (file), 8192, true), StandardCharsets.UTF_8))
+        {
+            writer.write (MPC3TrackFile.HEADER_MAGIC);
+            writer.write ('\n');
+            writer.write (version);
+            writer.write ('\n');
+            writer.write (dataType);
+            writer.write ('\n');
+            writer.write (MPC3TrackFile.HEADER_ENCODING);
+            writer.write ('\n');
+            writer.write (platform);
+            writer.write ('\n');
+            writer.flush ();
+            writer.write (json);
+            writer.flush ();
+        }
     }
 
 
@@ -165,12 +291,14 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         XMLUtils.addTextElement (document, versionElement, MPCKeygroupTag.VERSION_FILE_VERSION, MPCKeygroupConstants.FILE_VERSION);
         XMLUtils.addTextElement (document, versionElement, MPCKeygroupTag.VERSION_PLATFORM, MPCKeygroupConstants.PLATFORM);
 
-        final Element programElement = createProgramElement (document, multisampleSource);
+        final boolean hasLfo = MPCLfo.hasLfo (multisampleSource);
+        final Element programElement = createProgramElement (document, multisampleSource, hasLfo);
         multisampleElement.appendChild (programElement);
         final Element instrumentsElement = document.createElement (MPCKeygroupTag.PROGRAM_INSTRUMENTS);
         programElement.appendChild (instrumentsElement);
 
         final Map<String, List<MPCKeygroup>> keygroupsMap = new HashMap<> ();
+        final MPCMuteGroups muteGroups = new MPCMuteGroups (multisampleSource);
 
         // Need to stack the parts of groups in key ranges
         for (final IGroup group: multisampleSource.getGroups ())
@@ -179,7 +307,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
             for (final ISampleZone sampleMetadata: group.getSampleZones ())
             {
-                final Optional<MPCKeygroup> keygroupOpt = this.getKeygroup (keygroupsMap, sampleMetadata, document, instrumentsElement, trigger);
+                final Optional<MPCKeygroup> keygroupOpt = this.getKeygroup (keygroupsMap, sampleMetadata, document, instrumentsElement, trigger, muteGroups.getMuteGroup (sampleMetadata), hasLfo);
                 if (keygroupOpt.isEmpty ())
                 {
                     this.notifier.logError ("IDS_MPC_MORE_THAN_N_LAYERS", Integer.toString (this.settingsConfiguration.getLayerLimit ()), Integer.toString (sampleMetadata.getKeyLow ()), Integer.toString (sampleMetadata.getKeyHigh ()), Integer.toString (sampleMetadata.getVelocityLow ()), Integer.toString (sampleMetadata.getVelocityHigh ()));
@@ -187,16 +315,42 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
                 }
 
                 final MPCKeygroup keygroup = keygroupOpt.get ();
-                keygroup.addLayer (createLayerElement (document, keygroup.getLayerCount (), sampleMetadata, sampleName));
+                keygroup.addLayer (this.createLayerElement (document, keygroup.getLayerCount (), sampleMetadata, sampleName));
             }
         }
 
         final int size = calcInstrumentNumber (keygroupsMap) - 1;
         if (size > 128)
-            this.notifier.logError ("IDS_MPC_MORE_THAN_128_KEYGROUPS", Integer.toString (size));
+            this.notifier.logError (IDS_MPC_MORE_THAN_128_KEYGROUPS, Integer.toString (size));
         XMLUtils.addTextElement (document, programElement, MPCKeygroupTag.PROGRAM_NUM_KEYGROUPS, Integer.toString (size));
 
-        return this.createXMLString (document);
+        return this.createXMLString (document).map (MPCKeygroupCreator::indentByTwoSpaces);
+    }
+
+
+    /**
+     * The MPC reads the program name without parsing the XML from a line which starts with exactly
+     * 4 spaces followed by the program name tag. Therefore, the elements are indented by 2 instead
+     * of 4 spaces for each level, like in the files written by the MPC.
+     *
+     * @param xml The XML text indented by 4 spaces for each level
+     * @return The XML text indented by 2 spaces for each level
+     */
+    private static String indentByTwoSpaces (final String xml)
+    {
+        final StringBuilder result = new StringBuilder (xml.length ());
+        boolean isFirst = true;
+        for (final String line: xml.split ("\n", -1))
+        {
+            if (!isFirst)
+                result.append ('\n');
+            isFirst = false;
+            int spaces = 0;
+            while (spaces < line.length () && line.charAt (spaces) == ' ')
+                spaces++;
+            result.append (line, spaces - spaces / 2, line.length ());
+        }
+        return result.toString ();
     }
 
 
@@ -205,9 +359,10 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
      *
      * @param document The XML document
      * @param multisampleSource The multi-sample source
+     * @param hasLfo True if the multi-sample source contains LFO modulations
      * @return The created element
      */
-    private static Element createProgramElement (final Document document, final IMultisampleSource multisampleSource)
+    private static Element createProgramElement (final Document document, final IMultisampleSource multisampleSource, final boolean hasLfo)
     {
         final Element programElement = document.createElement (MPCKeygroupTag.ROOT_PROGRAM);
         programElement.setAttribute (MPCKeygroupTag.PROGRAM_TYPE, MPCKeygroupTag.TYPE_KEYGROUP);
@@ -223,8 +378,10 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
             XMLUtils.addTextElement (document, programElement, MPCKeygroupTag.PROGRAM_PITCHBEND_RANGE, formatDouble (bendUpValue, 3));
         }
 
-        // Vibrato on Modulation Wheel
-        XMLUtils.addTextElement (document, programElement, MPCKeygroupTag.PROGRAM_WHEEL_TO_LFO, "1.000000");
+        // The share of the LFO amounts which is controlled by the modulation wheel; without any LFO
+        // modulation in the source a vibrato on the modulation wheel is added
+        final double wheelShare = hasLfo ? MPCLfo.getWheelShare (multisampleSource) : 1.0;
+        XMLUtils.addTextElement (document, programElement, MPCKeygroupTag.PROGRAM_WHEEL_TO_LFO, String.format (Locale.US, "%.6f", Double.valueOf (wheelShare)));
         return programElement;
     }
 
@@ -238,7 +395,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
      * @param sampleName The name of the sample
      * @return The created layer
      */
-    private static Element createLayerElement (final Document document, final int layerIndex, final ISampleZone zone, final String sampleName)
+    private Element createLayerElement (final Document document, final int layerIndex, final ISampleZone zone, final String sampleName)
     {
         final Element layerElement = document.createElement ("Layer");
         layerElement.setAttribute ("number", Integer.toString (layerIndex + 1));
@@ -249,7 +406,8 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         final double pan = (Math.clamp (zone.getPanning (), -1.0d, 1.0d) + 1.0d) / 2.0d;
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_PAN, String.format (Locale.US, "%.6f", Double.valueOf (pan)));
 
-        final double tuneCent = zone.getTuning ();
+        final MPCLayerTuning layerTuning = MPCLayerTuning.create (zone, this.notifier);
+        final double tuneCent = layerTuning.tuning ();
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_PITCH, Double.toString (tuneCent));
         // Values need to be identical to the pitch element!
         final int tuneCentInteger = (int) Math.round (tuneCent);
@@ -275,8 +433,8 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_LOOP_CROSSFADE, "0");
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_LOOP_TUNE, "0");
         // The root note is strangely one more than the lower upper keys!
-        XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_ROOT_NOTE, Integer.toString (limitToDefault (zone.getKeyRoot (), limitToDefault (zone.getKeyLow (), 0)) + 1));
-        XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_KEY_TRACK, zone.getKeyTracking () == 0 ? "False" : "True");
+        XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_ROOT_NOTE, Integer.toString (layerTuning.rootNote () + 1));
+        XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_KEY_TRACK, zone.getKeyTracking () == 0 ? TAG_FALSE : "True");
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_SAMPLE_NAME, zoneName);
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_PITCH_RANDOM, MPCKeygroupConstants.DOUBLE_ZERO);
         XMLUtils.addTextElement (document, layerElement, MPCKeygroupTag.LAYER_VOLUME_RANDOM, MPCKeygroupConstants.DOUBLE_ZERO);
@@ -311,23 +469,54 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
     }
 
 
-    // LFO for vibrato on Modulation Wheel
-    private static Element createLfoElement (final Document document)
+    /**
+     * Creates the LFO element of a key-group. If the multi-sample source does not contain any LFO
+     * modulation, a vibrato is created which is controlled by the modulation wheel.
+     *
+     * @param document The XML document
+     * @param zone The sample zone from which to take the LFO settings
+     * @param hasLfo True if the multi-sample source contains LFO modulations
+     * @return The created element
+     */
+    private static Element createLfoElement (final Document document, final ISampleZone zone, final boolean hasLfo)
     {
-        final Element lfoElement = document.createElement ("LFO");
-        lfoElement.setAttribute ("LfoNum", "0");
-        XMLUtils.addTextElement (document, lfoElement, "Type", "Sine");
-        XMLUtils.addTextElement (document, lfoElement, "Rate", "0.700000");
-        XMLUtils.addTextElement (document, lfoElement, "LfoPitch", "0.044000");
+        final Element lfoElement = document.createElement (MPCKeygroupTag.INSTRUMENT_LFO);
+        lfoElement.setAttribute (MPCKeygroupTag.LFO_NUMBER, "0");
+
+        if (!hasLfo)
+        {
+            XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_TYPE, "Sine");
+            XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_RATE, "0.700000");
+            XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_PITCH, "0.044000");
+            return lfoElement;
+        }
+
+        final Optional<ILfo> lfoOpt = MPCLfo.getLfo (zone);
+        final ILfo lfo = lfoOpt.isPresent () ? lfoOpt.get () : new DefaultLfo ();
+        XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_TYPE, MPCLfo.getWaveformName (lfo.getWaveform ()));
+        setLfoAttribute (document, lfoElement, MPCKeygroupTag.LFO_RATE, MPCLfo.hertzToRate (lfo.getRate ()));
+        XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_SYNC, "0");
+        XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_RESET, lfo.isKeySync () ? MPCKeygroupTag.TRUE : TAG_FALSE);
+        setLfoAttribute (document, lfoElement, MPCKeygroupTag.LFO_PITCH, MPCLfo.getAmount (zone.getPitchLfoModulator (), MPCLfo.PITCH_SCALE));
+        setLfoAttribute (document, lfoElement, MPCKeygroupTag.LFO_CUTOFF, MPCLfo.getCutoffAmount (zone));
+        setLfoAttribute (document, lfoElement, MPCKeygroupTag.LFO_VOLUME, MPCLfo.getAmount (zone.getAmplitudeLfoModulator (), MPCLfo.VOLUME_SCALE));
+        XMLUtils.addTextElement (document, lfoElement, MPCKeygroupTag.LFO_PAN, MPCKeygroupConstants.DOUBLE_ZERO);
         return lfoElement;
     }
 
 
-    private Optional<MPCKeygroup> getKeygroup (final Map<String, List<MPCKeygroup>> keygroupsMap, final ISampleZone zone, final Document document, final Element instrumentsElement, final TriggerType trigger)
+    private static void setLfoAttribute (final Document document, final Element element, final String attribute, final double value)
+    {
+        XMLUtils.addTextElement (document, element, attribute, String.format (Locale.US, "%.6f", Double.valueOf (value)));
+    }
+
+
+    private Optional<MPCKeygroup> getKeygroup (final Map<String, List<MPCKeygroup>> keygroupsMap, final ISampleZone zone, final Document document, final Element instrumentsElement, final TriggerType trigger, final int muteGroup, final boolean hasLfo)
     {
         final int keyLow = limitToDefault (zone.getKeyLow (), 0);
         final int keyHigh = limitToDefault (zone.getKeyHigh (), 127);
-        final String rangeKey = keyLow + "-" + keyHigh;
+        // The mute group can only be set for the whole key-group
+        final String rangeKey = keyLow + "-" + keyHigh + "-" + muteGroup;
         // Round robin and random zones are both stacked into 1 key-group: the MPC picks one of the
         // layers of a key-group, therefore they must not be spread across several key-groups
         final boolean isSequence = zone.getPlayLogic () != PlayLogic.ALWAYS;
@@ -401,7 +590,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
         XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_LOW_NOTE, Integer.toString (keyLow));
         XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_HIGH_NOTE, Integer.toString (keyHigh));
-        XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_IGNORE_BASE_NOTE, zone.getKeyTracking () == 0 ? "True" : "False");
+        XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_IGNORE_BASE_NOTE, zone.getKeyTracking () == 0 ? "True" : TAG_FALSE);
 
         // -----------------------------------------------------------
         // Amplitude
@@ -442,6 +631,9 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
             setEnvelopeCurveAttribute (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_PITCH_RELEASE_CURVE, pitchEnvelope.getReleaseSlope ());
         }
 
+        if (muteGroup > 0)
+            XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_MUTE_GROUP, Integer.toString (muteGroup));
+
         XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_ZONE_PLAY, ZonePlay.from (zone.getPlayLogic ()).getID ());
 
         SamplePlay triggerMode = SamplePlay.NOTE_ON;
@@ -453,7 +645,7 @@ public class MPCKeygroupCreator extends AbstractWavCreator<MPCKeygroupCreatorUI>
 
         XMLUtils.addTextElement (document, instrumentElement, MPCKeygroupTag.INSTRUMENT_TRIGGER_MODE, Integer.toString (triggerMode.ordinal ()));
 
-        instrumentElement.appendChild (createLfoElement (document));
+        instrumentElement.appendChild (createLfoElement (document, zone, hasLfo));
         final Element layersElement = document.createElement ("Layers");
         instrumentElement.appendChild (layersElement);
 

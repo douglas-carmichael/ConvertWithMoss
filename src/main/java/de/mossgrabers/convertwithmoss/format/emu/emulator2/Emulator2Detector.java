@@ -254,15 +254,21 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
                 // voice was recorded at
                 zone.setKeyRoot (Emulator2Constants.LOWEST_KEY + range.firstKey + Emulator2Constants.TRANSPOSE_UNITY - transpose);
                 zone.setSampleData (sampleData);
-                Emulator2VoiceSettings.apply (zone, voice.voiceRecord);
+                Emulator2VoiceSettings.apply (zone, voice.voiceRecord, preset.modWheelDestination);
+                zone.setGain (zone.getGain () + voice.gainCorrection);
+                // In the non-transpose mode every key of the range plays the recorded pitch
+                if (layer == 0 ? range.nonTranspose : range.secondNonTranspose)
+                    zone.setKeyTracking (0);
+                zone.setReversed (voice.backwards);
                 if (voice.hasLoop)
                 {
                     final ISampleLoop loop = new DefaultSampleLoop ();
-                    loop.setType (LoopType.FORWARDS);
+                    loop.setType (voice.alternating ? LoopType.ALTERNATING : LoopType.FORWARDS);
                     loop.setStart (voice.loopStart);
                     // The length counts the frames of the loop, the end of the model is its last
                     // one
                     loop.setEnd (voice.loopStart + voice.loopLength - 1);
+                    loop.setLoopUntilRelease (!voice.loopInRelease);
                     zone.addLoop (loop);
                 }
                 group.addSampleZone (zone);
@@ -279,19 +285,30 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
 
 
     /**
-     * Expand the companded bytes of a voice into 16 bit audio.
+     * Expand the companded bytes of a voice into 16 bit audio and de-emphasize it like the sampler
+     * does. The de-emphasis raises the low frequencies, so the audio of a few voices (e.g. drums
+     * with a strong low thump) gets too loud for 16 bit; it is attenuated to fit and the voice
+     * keeps the attenuation, which the gain of its zones compensates.
      *
      * @param image The raw sector image
      * @param offset The position of the audio in the image
-     * @param numFrames The number of frames
+     * @param voice The voice
      * @return The sample data
      */
-    private static InMemorySampleData createSampleData (final byte [] image, final int offset, final int numFrames)
+    private static InMemorySampleData createSampleData (final byte [] image, final int offset, final Voice voice)
     {
+        final int numFrames = voice.numFrames;
+        final double [] audio = new double [numFrames];
+        for (int i = 0; i < numFrames; i++)
+            audio[i] = EmuCompanding.expand (image[offset + i]);
+        final double peak = deemphasize (audio, voice.backwards);
+        final double attenuation = peak > Short.MAX_VALUE ? Short.MAX_VALUE / peak : 1;
+        voice.gainCorrection = -20 * Math.log10 (attenuation);
+
         final byte [] pcm = new byte [numFrames * 2];
         for (int i = 0; i < numFrames; i++)
         {
-            final short value = EmuCompanding.expand (image[offset + i]);
+            final int value = (int) Math.round (audio[i] * attenuation);
             pcm[i * 2] = (byte) (value & 0xFF);
             pcm[i * 2 + 1] = (byte) (value >> 8 & 0xFF);
         }
@@ -300,7 +317,30 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
 
 
     /**
-     * Read an address, which is stored as 24 bit little-endian and is relative to the bank.
+     * De-emphasize audio in the order in which the sampler plays it: from the end for a voice which
+     * plays backwards.
+     *
+     * @param audio The expanded audio, which is replaced by the de-emphasized one
+     * @param backwards True if the voice plays backwards
+     * @return The largest magnitude of the de-emphasized audio
+     */
+    private static double deemphasize (final double [] audio, final boolean backwards)
+    {
+        double value = 0;
+        double peak = 0;
+        for (int i = 0; i < audio.length; i++)
+        {
+            final int index = backwards ? audio.length - 1 - i : i;
+            value = Emulator2Constants.DEEMPHASIS_POLE * value + Emulator2Constants.DEEMPHASIS_GAIN * audio[index];
+            audio[index] = value;
+            peak = Math.max (peak, Math.abs (value));
+        }
+        return peak;
+    }
+
+
+    /**
+     * Read a 24 bit little-endian value, e.g. an address.
      *
      * @param image The raw sector image
      * @param offset The position of the address
@@ -360,7 +400,7 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
     private static class Voice
     {
         String  name;
-        /** The start of the playback relative to the bank. */
+        /** The position of the start of the playback in the bank. */
         int     start;
         /** The number of frames the voice plays, up to the end of its loop. */
         int     numFrames;
@@ -368,12 +408,20 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
         /** The start of the loop relative to the playback start. */
         int     loopStart;
         int     loopLength;
+        /** The loop plays forwards and backwards. */
+        boolean alternating;
+        /** The loop keeps repeating in the release. */
+        boolean loopInRelease;
+        /** The voice plays backwards. */
+        boolean backwards;
         /** The audio reaches beyond the bank memory which the sampler saves. */
         boolean truncated;
         /** A preset plays the voice. */
         boolean used;
         /** The voice record, for its settings. */
         byte [] voiceRecord;
+        /** The gain in dB which compensates the attenuation of the audio after its de-emphasis. */
+        double  gainCorrection;
     }
 
 
@@ -401,22 +449,26 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
     /** A range of keys of a preset which plays one or two voices. */
     private static class KeyRange
     {
-        int firstKey;
-        int numKeys;
-        int voice;
-        int transpose;
-        int secondVoice;
-        int secondTranspose;
+        int     firstKey;
+        int     numKeys;
+        int     voice;
+        int     transpose;
+        boolean nonTranspose;
+        int     secondVoice;
+        int     secondTranspose;
+        boolean secondNonTranspose;
     }
 
 
     /** A preset of the bank. */
     private static class Preset
     {
-        String               name         = "";
+        String               name                = "";
         @SuppressWarnings("unused")
-        int                  recordLength = 0;
-        final List<KeyRange> ranges       = new ArrayList<> ();
+        int                  recordLength        = 0;
+        /** The real-time destination which the right wheel (the modulation wheel) controls. */
+        int                  modWheelDestination = 0;
+        final List<KeyRange> ranges              = new ArrayList<> ();
     }
 
 
@@ -443,6 +495,32 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
             this.bankOffset = bankOffset;
             this.bankEnd = Math.min (image.length, bankOffset + Emulator2Constants.BANK_MEMORY_SIZE);
             this.readHeap ();
+            this.makeVoiceNamesUnique ();
+        }
+
+
+        /**
+         * Give voices which share a name but play different audio different names. The name of a
+         * voice becomes the name of its sample file, so such voices would end up in one file, e.g.
+         * the two different voices 'Vox 1 C3' of the disk '60's Organ' (154 voices on 28 of the 90
+         * factory disks). Voices which play the same audio keep their common name.
+         */
+        private void makeVoiceNamesUnique ()
+        {
+            final Map<String, List<String>> audioByName = new HashMap<> ();
+            for (final Voice voice: this.voices)
+            {
+                final String audio = voice.start + "/" + voice.numFrames + "/" + voice.backwards;
+                final List<String> audios = audioByName.computeIfAbsent (voice.name, _ -> new ArrayList<> ());
+                int index = audios.indexOf (audio);
+                if (index < 0)
+                {
+                    audios.add (audio);
+                    index = audios.size () - 1;
+                }
+                if (index > 0)
+                    voice.name = voice.name + " " + (index + 1);
+            }
         }
 
 
@@ -545,26 +623,30 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
             // The memory region of a voice holds the audio in front of the loop, which plays once,
             // the loop, which repeats when it is switched on and plays once when it is not, and a
             // few padding bytes. Playback starts at the region start unless the voice was set to
-            // start later, e.g. a copy of a voice which plays only its sustained part
-            final int regionStart = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_REGION_START);
+            // start later, e.g. a copy of a voice which plays only its sustained part. The
+            // addresses are the positions in the bank plus the bank address
+            final int regionStart = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_REGION_START) - Emulator2Constants.BANK_ADDRESS;
             final int slot = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_SLOT_SIZE);
-            int playStart = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_PLAY_START);
+            int playStart = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_PLAY_START) - Emulator2Constants.BANK_ADDRESS;
             if (playStart < regionStart || playStart >= regionStart + slot)
                 playStart = regionStart;
-            final int loopStart = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_LOOP_START) - playStart;
+            int loopStart = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_LOOP_START) - Emulator2Constants.BANK_ADDRESS - playStart;
             final int loopLength = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_LOOP_LENGTH);
             final int playLength = readAddress (this.image, voiceRecord + Emulator2Constants.VOICE_PLAY_LENGTH);
-            final boolean loopOn = (this.image[voiceRecord + Emulator2Constants.VOICE_FLAGS] & Emulator2Constants.VOICE_FLAG_LOOP) != 0 && loopLength > Emulator2Constants.VOICE_NO_LOOP_LENGTH + 1;
-            final int padding = loopOn ? Emulator2Constants.VOICE_SLOT_PADDING : Emulator2Constants.VOICE_UNLOOPED_PADDING;
+            final int flags = this.image[voiceRecord + Emulator2Constants.VOICE_FLAGS] & 0xFF;
+            final boolean loopOn = (flags & Emulator2Constants.VOICE_FLAG_LOOP) != 0 && loopLength > Emulator2Constants.VOICE_NO_LOOP_LENGTH + 1;
 
             // The audio ends at the end of the loop, which the length field of the voice and the
             // region confirm - or limit, since the loop fields of a voice which was cut out of a
-            // shared recording are stale, and the loop start of some others lies behind the region
+            // shared recording are stale, and the loop start of some others lies behind the region.
+            // Most looped voices keep 4 padding bytes, but some only 2 (e.g. the 20 voices of
+            // 'Grand Piano & Strings'), so the length fields are only checked for the smaller
+            // padding; the loop end limits the others
             int numFrames = Integer.MAX_VALUE;
             if (slot > Emulator2Constants.VOICE_UNLOOPED_PADDING)
                 numFrames = regionStart + slot - Emulator2Constants.VOICE_UNLOOPED_PADDING - playStart;
-            if (playLength > padding)
-                numFrames = Math.min (numFrames, playLength - padding);
+            if (playLength > Emulator2Constants.VOICE_UNLOOPED_PADDING)
+                numFrames = Math.min (numFrames, playLength - Emulator2Constants.VOICE_UNLOOPED_PADDING);
             if (loopOn)
                 numFrames = Math.min (numFrames, loopStart + loopLength);
             if (numFrames == Integer.MAX_VALUE)
@@ -579,12 +661,42 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
                 voice.truncated = true;
             }
 
+            // Like EMXP, leave out the blank frames with which most voices start, so that a voice
+            // which was written with them reads back unchanged; the loop moves with the start
+            if (numFrames > Emulator2Constants.VOICE_BLANK_FRAMES && this.startsWithBlankFrames (playStart) && (!loopOn || loopStart >= Emulator2Constants.VOICE_BLANK_FRAMES))
+            {
+                playStart += Emulator2Constants.VOICE_BLANK_FRAMES;
+                loopStart -= Emulator2Constants.VOICE_BLANK_FRAMES;
+                numFrames -= Emulator2Constants.VOICE_BLANK_FRAMES;
+            }
+
             voice.start = playStart;
             voice.numFrames = numFrames;
             voice.hasLoop = loopOn && loopStart >= 0 && loopStart + Emulator2Constants.VOICE_NO_LOOP_LENGTH + 1 < numFrames;
             voice.loopStart = loopStart;
             voice.loopLength = Math.min (loopLength, numFrames - loopStart);
+            voice.alternating = (flags & Emulator2Constants.VOICE_FLAG_ALTERNATING) != 0;
+            voice.loopInRelease = (flags & Emulator2Constants.VOICE_FLAG_LOOP_IN_REL) != 0;
+            voice.backwards = (flags & Emulator2Constants.VOICE_FLAG_BACKWARDS) != 0;
             this.voices.add (voice);
+        }
+
+
+        /**
+         * Check if the audio at a position starts with blank frames: bytes which expand to 0.
+         *
+         * @param position The position in the bank
+         * @return True if all the blank frames are silent
+         */
+        private boolean startsWithBlankFrames (final int position)
+        {
+            for (int i = 0; i < Emulator2Constants.VOICE_BLANK_FRAMES; i++)
+            {
+                final int index = this.bankOffset + position + i;
+                if (index < 0 || index >= this.image.length || EmuCompanding.expand (this.image[index]) != 0)
+                    return false;
+            }
+            return true;
         }
 
 
@@ -625,7 +737,16 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
             final Preset preset = new Preset ();
             preset.name = readName (this.image, position + Emulator2Constants.PRESET_NAME_OFFSET, Emulator2Constants.PRESET_NAME_LENGTH);
             preset.recordLength = length;
+            preset.modWheelDestination = this.image[position + Emulator2Constants.PRESET_REALTIME + Emulator2Constants.REALTIME_RIGHT_WHEEL - 1] & 0xFF;
 
+            // An entry sets the first voice (mode 2), the second voice (mode 1) or both (mode 3).
+            // A voice which an entry does not set continues from the previous entry with its
+            // transposition rising by one semitone per key, which is how the sampler expands the
+            // entries into its key maps (checked with all selected presets of the factory disks)
+            int voice = 0;
+            int transpose = 0;
+            int secondVoice = 0;
+            int secondTranspose = 0;
             int entry = position + Emulator2Constants.PRESET_ENTRIES_OFFSET;
             int key = 0;
             while (entry + Emulator2Constants.ENTRY_SIZE <= position + length && key < Emulator2Constants.NUM_KEYS)
@@ -636,26 +757,69 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
                 if (mode == Emulator2Constants.ENTRY_MODE_END || count == 0)
                     break;
 
-                final KeyRange range = new KeyRange ();
-                range.firstKey = key;
-                range.numKeys = Math.min (count, Emulator2Constants.NUM_KEYS - key);
-                range.voice = this.image[entry + Emulator2Constants.ENTRY_VOICE] & 0xFF;
-                range.transpose = this.image[entry + Emulator2Constants.ENTRY_TRANSPOSE] & 0xFF;
+                final int flags = this.image[entry + Emulator2Constants.ENTRY_FLAGS] & 0xFF;
+                if (mode == Emulator2Constants.ENTRY_MODE_SECOND)
+                {
+                    secondVoice = this.image[entry + Emulator2Constants.ENTRY_VOICE] & 0xFF;
+                    secondTranspose = this.image[entry + Emulator2Constants.ENTRY_TRANSPOSE] & 0xFF;
+                }
+                else
+                {
+                    voice = this.image[entry + Emulator2Constants.ENTRY_VOICE] & 0xFF;
+                    transpose = this.image[entry + Emulator2Constants.ENTRY_TRANSPOSE] & 0xFF;
+                }
                 entry += Emulator2Constants.ENTRY_SIZE;
                 if (mode == Emulator2Constants.ENTRY_MODE_DUAL)
                 {
                     if (entry + Emulator2Constants.ENTRY_SECONDARY_SIZE <= position + length)
                     {
-                        range.secondVoice = this.image[entry] & 0xFF;
-                        range.secondTranspose = this.image[entry + 1] & 0xFF;
+                        secondVoice = this.image[entry] & 0xFF;
+                        secondTranspose = this.image[entry + 1] & 0xFF;
                     }
                     entry += Emulator2Constants.ENTRY_SECONDARY_SIZE;
                 }
+
+                final KeyRange range = new KeyRange ();
+                range.firstKey = key;
+                range.numKeys = Math.min (count, Emulator2Constants.NUM_KEYS - key);
+                range.voice = voice;
+                range.transpose = transpose;
+                range.nonTranspose = (flags & Emulator2Constants.ENTRY_NON_TRANSPOSE) != 0;
+                range.secondVoice = secondVoice;
+                range.secondTranspose = secondTranspose;
+                range.secondNonTranspose = (flags & Emulator2Constants.ENTRY_NON_TRANSPOSE_2) != 0;
                 if (range.voice > 0 || range.secondVoice > 0)
-                    preset.ranges.add (range);
+                {
+                    final KeyRange previous = preset.ranges.isEmpty () ? null : preset.ranges.get (preset.ranges.size () - 1);
+                    if (previous != null && isContinuation (previous, range))
+                        previous.numKeys += range.numKeys;
+                    else
+                        preset.ranges.add (range);
+                }
                 key += count;
+                transpose += count;
+                secondTranspose += count;
             }
             return preset;
+        }
+
+
+        /**
+         * Check if a key range continues the previous one: it follows directly and plays the same
+         * voices with the same settings and the transpositions which the previous range would
+         * reach, e.g. a range which only sets another second voice and leaves it empty.
+         *
+         * @param previous The previous key range
+         * @param range The key range
+         * @return True if the previous range can be extended by the keys of the range
+         */
+        private static boolean isContinuation (final KeyRange previous, final KeyRange range)
+        {
+            if (previous.firstKey + previous.numKeys != range.firstKey || previous.voice != range.voice || previous.secondVoice != range.secondVoice)
+                return false;
+            if (range.voice > 0 && (previous.transpose + previous.numKeys != range.transpose || previous.nonTranspose != range.nonTranspose))
+                return false;
+            return range.secondVoice == 0 || previous.secondTranspose + previous.numKeys == range.secondTranspose && previous.secondNonTranspose == range.secondNonTranspose;
         }
 
 
@@ -669,6 +833,7 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
         {
             final Preset preset = new Preset ();
             preset.name = readName (this.image, this.bankOffset + Emulator2Constants.SELECTED_PRESET + Emulator2Constants.PRESET_NAME_OFFSET, Emulator2Constants.PRESET_NAME_LENGTH);
+            preset.modWheelDestination = this.image[this.bankOffset + Emulator2Constants.SELECTED_PRESET + Emulator2Constants.PRESET_REALTIME + Emulator2Constants.REALTIME_RIGHT_WHEEL - 1] & 0xFF;
             int key = 0;
             while (key < Emulator2Constants.NUM_KEYS)
             {
@@ -678,11 +843,13 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
                     key++;
                     continue;
                 }
-                // A range runs while the voice stays the same and the transposition keeps rising by
-                // one semitone per key; where it restarts, the voice is mapped again at another
-                // root
+                // A range runs while the voice and the flags stay the same and the transposition
+                // keeps rising by one semitone per key; where it restarts, the voice is mapped
+                // again
+                // at another root
+                final int flags = this.image[this.bankOffset + Emulator2Constants.KEY_MAP_FLAGS + key];
                 int last = key;
-                while (last + 1 < Emulator2Constants.NUM_KEYS && (this.image[this.bankOffset + Emulator2Constants.KEY_MAP_VOICE_ID + last + 1] & 0xFF) == voiceID && this.transpose (last + 1) == this.transpose (last) + 1)
+                while (last + 1 < Emulator2Constants.NUM_KEYS && (this.image[this.bankOffset + Emulator2Constants.KEY_MAP_VOICE_ID + last + 1] & 0xFF) == voiceID && this.transpose (last + 1) == this.transpose (last) + 1 && this.image[this.bankOffset + Emulator2Constants.KEY_MAP_FLAGS + last + 1] == flags)
                     last++;
                 final KeyRange range = new KeyRange ();
                 range.firstKey = key;
@@ -690,6 +857,7 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
                 // The key map holds identifiers, the ranges of the records hold voice numbers
                 range.voice = -(voiceID - Emulator2Constants.VOICE_ID_BASE + 1);
                 range.transpose = this.transpose (key);
+                range.nonTranspose = (flags & Emulator2Constants.ENTRY_NON_TRANSPOSE) != 0;
                 preset.ranges.add (range);
                 key = last + 1;
             }
@@ -748,7 +916,7 @@ public class Emulator2Detector extends AbstractDetector<MetadataSettingsUI>
                 return this.sampleData.get (voice);
             ISampleData data = null;
             if (voice.start > 0 && voice.numFrames > 0 && this.bankOffset + voice.start + voice.numFrames <= this.image.length)
-                data = createSampleData (this.image, this.bankOffset + voice.start, voice.numFrames);
+                data = createSampleData (this.image, this.bankOffset + voice.start, voice);
             this.sampleData.put (voice, data);
             return data;
         }

@@ -8,7 +8,9 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 import de.mossgrabers.convertwithmoss.core.IMultisampleSource;
 import de.mossgrabers.convertwithmoss.core.SafeFileNames;
@@ -27,13 +29,16 @@ import de.mossgrabers.convertwithmoss.core.model.enumeration.TriggerType;
  */
 public class DefaultMultisampleSource extends DefaultSource implements IMultisampleSource
 {
-    private File         sourceFile;
-    private String []    subPath;
-    private List<IGroup> groups             = Collections.emptyList ();
+    private File                       sourceFile;
+    private String []                  subPath;
+    private List<IGroup>               groups             = Collections.emptyList ();
 
-    private int          polyphony          = 0;
-    private boolean      isMonophonicLegato = false;
-    private double       portamentoTime     = 0;
+    private int                        polyphony          = 0;
+    private boolean                    isMonophonicLegato = false;
+    private double                     portamentoTime     = 0;
+
+    private int                        defaultKeySwitch   = -1;
+    private final Map<Integer, String> keySwitchNames     = new TreeMap<> ();
 
 
     /**
@@ -111,6 +116,38 @@ public class DefaultMultisampleSource extends DefaultSource implements IMultisam
     public List<IGroup> getGroups ()
     {
         return this.groups;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public int getDefaultKeySwitch ()
+    {
+        return this.defaultKeySwitch;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void setDefaultKeySwitch (final int keySwitch)
+    {
+        this.defaultKeySwitch = keySwitch;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public Map<Integer, String> getKeySwitchNames ()
+    {
+        return this.keySwitchNames;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void setKeySwitchName (final int keySwitch, final String name)
+    {
+        this.keySwitchNames.put (Integer.valueOf (keySwitch), name);
     }
 
 

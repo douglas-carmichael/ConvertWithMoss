@@ -29,10 +29,13 @@ import de.mossgrabers.convertwithmoss.core.model.IEnvelope;
 import de.mossgrabers.convertwithmoss.core.model.IEnvelopeModulator;
 import de.mossgrabers.convertwithmoss.core.model.IFilter;
 import de.mossgrabers.convertwithmoss.core.model.IGroup;
+import de.mossgrabers.convertwithmoss.core.model.ILfo;
+import de.mossgrabers.convertwithmoss.core.model.ILfoModulator;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.core.model.ISampleLoop;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.FilterType;
+import de.mossgrabers.convertwithmoss.core.model.enumeration.LfoWaveform;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultAudioMetadata;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultEnvelope;
@@ -44,10 +47,12 @@ import de.mossgrabers.convertwithmoss.core.model.implementation.InMemorySampleDa
 import de.mossgrabers.convertwithmoss.core.settings.MetadataSettingsUI;
 import de.mossgrabers.convertwithmoss.format.TagDetector;
 import de.mossgrabers.convertwithmoss.format.roland.RolandTimeTable;
+import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Partial.LfoSection;
 import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Partial.SampleSection;
 import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Partial.TvaSection;
 import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Partial.TvfSection;
 import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Patch.BenderSection;
+import de.mossgrabers.convertwithmoss.format.roland.s7xx.S770Patch.LfoModulationSection;
 import de.mossgrabers.tools.FileUtils;
 import de.mossgrabers.tools.Pair;
 import de.mossgrabers.tools.StringUtils;
@@ -62,18 +67,89 @@ import de.mossgrabers.tools.StringUtils;
 public class S770Detector extends AbstractDetector<MetadataSettingsUI>
 {
     // The highest key
-    private static final int                      TOP_KEY              = 108;
+    private static final int                      TOP_KEY               = 108;
 
-    private static final int []                   SAMPLING_FREQUENCIES = new int [6];
-    private static final LoopType []              LOOP_MODES           = new LoopType [7];
-    private static final Map<Integer, FilterType> FILTER_TYPES         = new HashMap<> ();
-    private static final Map<String, String>      CATEGORIES           = new HashMap<> ();
+    private static final int []                   SAMPLING_FREQUENCIES  = new int [6];
+    private static final LoopType []              LOOP_MODES            = new LoopType [7];
+    private static final Map<Integer, FilterType> FILTER_TYPES          = new HashMap<> ();
+    private static final Map<String, String>      CATEGORIES            = new HashMap<> ();
+
+    /**
+     * The LFO wave forms in the order of the S-7xx: Sin, Tri, SwUP, SwDW, Squ, Rnd, B.UP, B.DW. The
+     * bend shapes have no counterpart and are mapped to the saw-tooth with the same direction.
+     */
+    private static final LfoWaveform []           LFO_WAVEFORMS         =
+    {
+        LfoWaveform.SINE,
+        LfoWaveform.TRIANGLE,
+        LfoWaveform.SAWTOOTH_UP,
+        LfoWaveform.SAWTOOTH_DOWN,
+        LfoWaveform.SQUARE,
+        LfoWaveform.RANDOM,
+        LfoWaveform.SAWTOOTH_UP,
+        LfoWaveform.SAWTOOTH_DOWN
+    };
+
+    /**
+     * LFO rate values and their frequencies in Hertz, measured from a square LFO on an XV-5080
+     * which loaded an S-7xx patch. The values below 30 are extrapolated with the slope between 30
+     * and 100 (the rate roughly doubles every 12 steps).
+     */
+    private static final int []                   LFO_RATE_VALUES       =
+    {
+        0,
+        30,
+        40,
+        50,
+        60,
+        70,
+        80,
+        90,
+        100,
+        110,
+        127
+    };
+    private static final double []                LFO_RATE_HERTZ        =
+    {
+        0.0137,
+        0.076,
+        0.136,
+        0.243,
+        0.429,
+        0.758,
+        1.397,
+        2.503,
+        4.19,
+        8.2,
+        12.64
+    };
+
+    /**
+     * The pitch modulation of the LFO at a depth of 63 in cents. Measured: a square LFO with a
+     * depth of 63 switches the pitch between 1.5 octaves above and below the note.
+     */
+    private static final double                   LFO_PITCH_RANGE       = 1800.0;
+    /**
+     * The pitch modulation of the modulation wheel at a depth of 63 in cents. Measured: a depth of
+     * 30 matches a vibrato of 57 cents (on an SP-700 and XV-5080). The SP-700 displays a third of
+     * the value, e.g. +10 for 30, which is also the usual vibrato depth on the Roland CD-ROMs.
+     */
+    private static final double                   MOD_WHEEL_PITCH_RANGE = 120.0;
+    /**
+     * The envelopes run twice as long as the time table. Measured: a release of 88 (2.1s in the
+     * table) lasts about 4 seconds on an SP-700 and XV-5080.
+     */
+    private static final double                   ENVELOPE_TIME_FACTOR  = 2.0;
+    /** The smallest amplitude factor of a tremolo to avoid an infinite dB value. */
+    private static final double                   MIN_AMPLITUDE_FACTOR  = 0.001;
+
     static
     {
         SAMPLING_FREQUENCIES[0] = 48000;
         SAMPLING_FREQUENCIES[1] = 44100;
         SAMPLING_FREQUENCIES[2] = 24000;
         SAMPLING_FREQUENCIES[3] = 22050;
+        // Following rates are from S-550/5-330/W-30 disks
         SAMPLING_FREQUENCIES[4] = 30000;
         SAMPLING_FREQUENCIES[5] = 15000;
 
@@ -127,7 +203,7 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
 
     /** {@inheritDoc} */
     @Override
-    protected List<IPerformanceSource> readPerformanceFile (final File sourceFile)
+    public List<IPerformanceSource> readPerformanceFile (final File sourceFile)
     {
         if (this.waitForDelivery ())
             return Collections.emptyList ();
@@ -387,7 +463,7 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
 
                         final String sampleName = sample.getSampleName ().trim ();
                         final ISampleZone sampleZone = new DefaultSampleZone (sampleName, lowKey, highKey);
-                        applyParameters (sampleZone, patch, partial, sampleSection, sample);
+                        this.applyParameters (sampleZone, patch, partial, sampleSection, sample);
                         groups.get (i).addSampleZone (sampleZone);
                     }
                 }
@@ -418,9 +494,9 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
     }
 
 
-    private static void applyParameters (final ISampleZone sampleZone, final S770Patch patch, final S770Partial partial, final SampleSection sampleSection, final S770Sample sample)
+    private void applyParameters (final ISampleZone sampleZone, final S770Patch patch, final S770Partial partial, final SampleSection sampleSection, final S770Sample sample)
     {
-        sampleZone.setSampleData (createSampleData (sample));
+        sampleZone.setSampleData (this.createSampleData (sample));
         sampleZone.setVelocityLow (sampleSection.getSmtVelocityLower ());
         sampleZone.setVelocityCrossfadeLow (sampleSection.getSmtFadeWidthLower ());
         sampleZone.setVelocityHigh (sampleSection.getSmtVelocityUpper ());
@@ -478,6 +554,7 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
         sampleZone.setAmplitudeKeyTracking (Math.clamp (tva.getLevelKf () / 63.0, -1, 1));
 
         createFilter (sampleZone, partial.getTvf ());
+        applyLfos (sampleZone, partial.getLfoGenerator (), patch.getLfoModulation ());
 
         final BenderSection bender = patch.getBender ();
         sampleZone.setBendUp (bender.getPitchCtrlUp () * 100);
@@ -485,10 +562,16 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
     }
 
 
-    private static ISampleData createSampleData (final S770Sample sample)
+    private ISampleData createSampleData (final S770Sample sample)
     {
         final byte [] waveData = sample.getWaveData ();
-        final int sampleRate = SAMPLING_FREQUENCIES[sample.getSampleFrequency () & 0xF];
+        int sampleRateIndex = sample.getSampleFrequency () & 0xF;
+        if (sampleRateIndex >= SAMPLING_FREQUENCIES.length)
+        {
+            this.notifier.logError ("IDS_S7XX_UNKNOWN_SAMPLE_FREQUENCY", Integer.toString (sampleRateIndex), sample.getSampleName (), Integer.toString (SAMPLING_FREQUENCIES[sampleRateIndex % SAMPLING_FREQUENCIES.length]));
+            sampleRateIndex %= SAMPLING_FREQUENCIES.length;
+        }
+        final int sampleRate = SAMPLING_FREQUENCIES[sampleRateIndex];
         return new InMemorySampleData (new DefaultAudioMetadata (1, sampleRate, 16, waveData.length / 2), waveData);
     }
 
@@ -507,6 +590,9 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
             cutoffEnvelopeModulator.setSource (envelope);
             cutoffEnvelopeModulator.setDepth (tvf.getEnvTvfDepth () / 63.0);
 
+            // The velocity sensitivity of the envelope depth (tvf.getEnvelopeVelocitySens ()) has
+            // no
+            // counterpart in the model
             filter.getCutoffVelocityModulator ().setDepth (tvf.getVelocityCurveType () == 0 ? 0 : tvf.getCutoffVelocitySens () / 63.0);
             filter.setCutoffKeyTracking (Math.clamp (tvf.getCutoffKf () / 63.0, -1, 1));
 
@@ -520,6 +606,93 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
             pitchEnvelopeModulator.setSource (envelope);
             pitchEnvelopeModulator.setDepth (envPitchDepth / 63.0);
         }
+    }
+
+
+    /**
+     * Apply the LFO of the partial to the pitch, cutoff and amplitude LFO modulators of the zone.
+     * The modulation wheel depths of the patch are added on top of the LFO depths of the partial
+     * when the wheel is fully up. The TVF and TVA depths are not measured: a depth of 63 is
+     * expected to sweep the full cutoff range respectively to reduce the level down to silence. The
+     * delay key follow, the de-tuning and the modulation of the rate by the wheel cannot be mapped.
+     *
+     * @param sampleZone The zone to which to apply the LFOs
+     * @param lfoSection The LFO section of the partial
+     * @param modulation The modulation wheel section of the patch
+     */
+    private static void applyLfos (final ISampleZone sampleZone, final LfoSection lfoSection, final LfoModulationSection modulation)
+    {
+        final double pitchFactor = LFO_PITCH_RANGE / IEnvelope.MAX_ENVELOPE_DEPTH / 63.0;
+        final double modWheelPitchFactor = MOD_WHEEL_PITCH_RANGE / IEnvelope.MAX_ENVELOPE_DEPTH / 63.0;
+        applyLfo (sampleZone.getPitchLfoModulator (), lfoSection, lfoSection.getPitch () * pitchFactor, modulation.getLfoPitchCtrl () * modWheelPitchFactor);
+
+        final Optional<IFilter> filter = sampleZone.getFilter ();
+        if (filter.isPresent ())
+            applyLfo (filter.get ().getCutoffLfoModulator (), lfoSection, lfoSection.getTvfModulationDepth () / 63.0, modulation.getLfoTvfDepth () / 63.0);
+
+        applyLfo (sampleZone.getAmplitudeLfoModulator (), lfoSection, tremoloDepth (lfoSection.getTvaModulationDepth ()), tremoloDepth (modulation.getLfoTvaDepth ()));
+    }
+
+
+    /**
+     * Set the depths and the LFO settings of an LFO modulator if any of the depths is not 0.
+     *
+     * @param modulator The LFO modulator
+     * @param lfoSection The LFO section of the partial
+     * @param depth The depth of the modulation in the range of [-1..1]
+     * @param modWheelDepth The additional depth with the modulation wheel fully up in the range of
+     *            [-1..1]
+     */
+    private static void applyLfo (final ILfoModulator modulator, final LfoSection lfoSection, final double depth, final double modWheelDepth)
+    {
+        if (depth == 0 && modWheelDepth == 0)
+            return;
+
+        modulator.setDepth (Math.clamp (depth, -1.0, 1.0));
+        modulator.getDepthModWheelModulator ().setDepth (Math.clamp (modWheelDepth, -1.0, 1.0));
+
+        final ILfo lfo = modulator.getSource ();
+        final int waveForm = lfoSection.getWaveForm ();
+        lfo.setWaveform (waveForm >= 0 && waveForm < LFO_WAVEFORMS.length ? LFO_WAVEFORMS[waveForm] : LfoWaveform.SINE);
+        lfo.setRate (lfoRateToHertz (lfoSection.getRate ()));
+        lfo.setDelay (lfoSection.getDelay () == 0 ? 0 : calculateTime (lfoSection.getDelay ()));
+        lfo.setKeySync (lfoSection.getKeySync () > 0);
+    }
+
+
+    /**
+     * Convert a TVA modulation depth to the depth of a volume LFO modulator. A depth of 63 reduces
+     * the level down to silence.
+     *
+     * @param value The TVA modulation depth in the range of [-63..63]
+     * @return The depth in the range of [-1..1] which relates to [-96..96] dB
+     */
+    private static double tremoloDepth (final int value)
+    {
+        if (value == 0)
+            return 0;
+        final double amount = Math.min (1.0, Math.abs (value) / 63.0);
+        final double db = -20.0 * Math.log10 (Math.max (MIN_AMPLITUDE_FACTOR, 1.0 - amount));
+        return Math.signum (value) * Math.min (1.0, db / ILfoModulator.MAX_VOLUME_DEPTH);
+    }
+
+
+    /**
+     * Convert an LFO rate value to Hertz by interpolating the measured frequencies logarithmically.
+     *
+     * @param value The rate value in the range of 0..127
+     * @return The frequency in Hertz
+     */
+    private static double lfoRateToHertz (final int value)
+    {
+        final int rate = Math.clamp (value, 0, 127);
+        for (int i = 1; i < LFO_RATE_VALUES.length; i++)
+            if (rate <= LFO_RATE_VALUES[i])
+            {
+                final double ratio = (rate - LFO_RATE_VALUES[i - 1]) / (double) (LFO_RATE_VALUES[i] - LFO_RATE_VALUES[i - 1]);
+                return LFO_RATE_HERTZ[i - 1] * Math.pow (LFO_RATE_HERTZ[i] / LFO_RATE_HERTZ[i - 1], ratio);
+            }
+        return LFO_RATE_HERTZ[LFO_RATE_HERTZ.length - 1];
     }
 
 
@@ -547,15 +720,27 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
     {
         final IEnvelope envelope = new DefaultEnvelope ();
 
+        // The first level is the start level (it is 0 for the TVA of all factory partials), time 1
+        // is the attack to level 2, time 2 goes to level 3, time 3 is the decay to the sustain
+        // level
+        // (level 4) and time 4 the release to 0
         envelope.setStartLevel (levels[0] / 127.0);
+        envelope.setAttackTime (calculateEnvelopeTime (times[0]));
         envelope.setHoldLevel (levels[1] / 127.0);
-        envelope.setSustainLevel (levels[2] / 127.0);
-        envelope.setEndLevel (levels[3] / 127.0);
-
-        envelope.setDelayTime (calculateTime (times[0]));
-        envelope.setAttackTime (calculateTime (times[1]));
-        envelope.setDecayTime (calculateTime (times[2]));
-        envelope.setReleaseTime (calculateTime (times[3]));
+        if (levels[2] == levels[1])
+        {
+            envelope.setHoldTime (times[1] == 0 ? 0 : calculateEnvelopeTime (times[1]));
+            envelope.setDecayTime (calculateEnvelopeTime (times[2]));
+        }
+        else
+        {
+            // There is only one decay stage in the model, combine both
+            envelope.setHoldTime (0);
+            envelope.setDecayTime ((times[1] == 0 ? 0 : calculateEnvelopeTime (times[1])) + calculateEnvelopeTime (times[2]));
+        }
+        envelope.setSustainLevel (levels[3] / 127.0);
+        envelope.setReleaseTime (calculateEnvelopeTime (times[3]));
+        envelope.setEndLevel (0);
 
         // Both are stored in the native range of [-63..63] with 0 for no scaling, which maps to the
         // model range of [-1..1]. The polarity of both is identical to the model: a positive value
@@ -564,6 +749,18 @@ public class S770Detector extends AbstractDetector<MetadataSettingsUI>
         envelope.setTimeVelocityTracking (Math.clamp (timeVelocitySensitivity / 63.0, -1, 1));
 
         return envelope;
+    }
+
+
+    /**
+     * Calculate the time of an envelope stage.
+     *
+     * @param value The time value in the range of 0..127
+     * @return The time in seconds
+     */
+    private static double calculateEnvelopeTime (final int value)
+    {
+        return calculateTime (value) * ENVELOPE_TIME_FACTOR;
     }
 
 

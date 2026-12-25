@@ -33,6 +33,7 @@ import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.enumeration.LoopType;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.format.music1010.AbstractMusic1010Creator;
+import de.mossgrabers.convertwithmoss.format.music1010.Music1010PolyMode;
 import de.mossgrabers.convertwithmoss.format.music1010.Music1010Tag;
 import de.mossgrabers.tools.Pair;
 import de.mossgrabers.tools.XMLUtils;
@@ -92,7 +93,7 @@ public class BentoCreator extends AbstractMusic1010Creator
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("multisammode", "1");
 
         // Setup for modulation wheel!
-        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "0");
+        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "4");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lforate", "845");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfoamount", "0");
 
@@ -256,7 +257,7 @@ public class BentoCreator extends AbstractMusic1010Creator
      */
     private Optional<String> createPreset (final List<IInstrumentSource> instrumentSources, final List<String> presetFolderNames, final boolean trim, final String subFolder, final boolean isPerformance) throws IOException
     {
-        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument ();
+        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument (2);
         if (sessionDocumentOpt.isEmpty ())
             return Optional.empty ();
         final Pair<Document, Element> sessionDocument = sessionDocumentOpt.get ();
@@ -291,10 +292,19 @@ public class BentoCreator extends AbstractMusic1010Creator
 
             trackParamsElement.setAttribute (Music1010Tag.ATTR_CELLNAME, multisampleSource.getName ());
 
+            // The level of the instrument is set as the track level in dB * 1000 in the range of
+            // -96dB to +12dB, the panning in the range of -1000 (left) to 1000 (right)
+            final double gain = Math.clamp (instrumentSource.getGain (), -96.0, 12.0);
+            trackParamsElement.setAttribute (Music1010Tag.ATTR_TRACK_GAIN, Long.toString (Math.round (gain * 1000.0)));
+            final double panning = Math.clamp (instrumentSource.getPanning (), -1.0, 1.0);
+            trackParamsElement.setAttribute (Music1010Tag.ATTR_TRACK_PANNING, Long.toString (Math.round (panning * 1000.0)));
+            trackParamsElement.setAttribute (Music1010Tag.ATTR_TRACK_MUTE, instrumentSource.isMute () ? "1" : "0");
+            trackParamsElement.setAttribute (Music1010Tag.ATTR_TRACK_SOLO, instrumentSource.isSolo () ? "1" : "0");
+
             final Element instElement = XMLUtils.addElement (document, trackElement, Music1010Tag.CELL);
             instElement.setAttribute (Music1010Tag.ATTR_TYPE, "saminst");
 
-            createModulators (document, instElement, multisampleSource);
+            createVelocityModulators (document, instElement, multisampleSource);
 
             // Create sample entries for all sample zones of all groups, adds workaround for silence
             // outside of range
@@ -324,6 +334,7 @@ public class BentoCreator extends AbstractMusic1010Creator
             for (final Map.Entry<String, String> entry: MULTISAMPLE_PARAM_ATTRIBUTES.entrySet ())
                 paramsElement.setAttribute (entry.getKey (), entry.getValue ());
             paramsElement.setAttribute (Music1010Tag.ATTR_INTERPOLATION_QUALITY, this.settingsConfiguration.isInterpolationQualityHigh () ? "1" : "0");
+            Music1010PolyMode.writePolyphony (paramsElement, multisampleSource);
 
             // Add amplitude envelope
             if (!groups.isEmpty ())
@@ -380,6 +391,7 @@ public class BentoCreator extends AbstractMusic1010Creator
                 paramsElement.setAttribute (Music1010Tag.ATTR_CHOKE_GROUP, Integer.toString (exclusiveGroup));
 
             createFilter (paramsElement, multisampleSource);
+            createLfoModulators (document, instElement, paramsElement, multisampleSource, false);
         }
 
         return this.createXMLString (document);

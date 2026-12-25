@@ -29,6 +29,7 @@ import de.mossgrabers.convertwithmoss.core.model.IGroup;
 import de.mossgrabers.convertwithmoss.core.model.ISampleZone;
 import de.mossgrabers.convertwithmoss.core.model.implementation.DefaultSampleZone;
 import de.mossgrabers.convertwithmoss.format.music1010.AbstractMusic1010Creator;
+import de.mossgrabers.convertwithmoss.format.music1010.Music1010PolyMode;
 import de.mossgrabers.convertwithmoss.format.music1010.Music1010Tag;
 import de.mossgrabers.tools.Pair;
 import de.mossgrabers.tools.XMLUtils;
@@ -99,7 +100,7 @@ public class Music1010Creator extends AbstractMusic1010Creator
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("loopmode", "0");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("loopmodes", "0");
         // Setup for modulation wheel!
-        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "0");
+        MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfowave", "4");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lforate", "845");
         MULTISAMPLE_PARAM_ATTRIBUTES.put ("lfoamount", "0");
 
@@ -281,7 +282,7 @@ public class Music1010Creator extends AbstractMusic1010Creator
      */
     private Optional<String> createPreset (final List<IInstrumentSource> instrumentSources, final List<String> presetFolderNames, final boolean trim, final String subFolder, final boolean isPerformance) throws IOException
     {
-        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument ();
+        final Optional<Pair<Document, Element>> sessionDocumentOpt = this.createSessionDocument (1);
         if (sessionDocumentOpt.isEmpty ())
             return Optional.empty ();
         final Pair<Document, Element> sessionDocument = sessionDocumentOpt.get ();
@@ -296,6 +297,11 @@ public class Music1010Creator extends AbstractMusic1010Creator
         final int numInstruments = instrumentSources.size ();
         final List<Element> activeSlots = this.createSlots (document, sessionElement, numInstruments);
         int sampleIndex = 0;
+
+        // There is no solo state, therefore all instruments which are not soloed are muted if
+        // there is at least one soloed instrument
+        final boolean hasSoloedInstrument = instrumentSources.stream ().anyMatch (IInstrumentSource::isSolo);
+
         for (int i = 0; i < numInstruments; i++)
         {
             final IInstrumentSource instrumentSource = instrumentSources.get (i);
@@ -321,8 +327,17 @@ public class Music1010Creator extends AbstractMusic1010Creator
             };
 
             XMLUtils.getChildElementByName (slotElement, Music1010Tag.PARAMS).setAttribute (Music1010Tag.ATTR_MIDI_MODE, Integer.toString (midiChannel));
+            final boolean isMuted = hasSoloedInstrument ? !instrumentSource.isSolo () : instrumentSource.isMute ();
+            XMLUtils.getChildElementByName (slotElement, Music1010Tag.PARAMS).setAttribute (Music1010Tag.ATTR_MUTE, isMuted ? "1" : "0");
 
-            createModulators (document, slotElement, multisampleSource);
+            // The level of the cell is stored in dB * 1000 in the range of -96dB to +12dB
+            final double gain = Math.clamp (instrumentSource.getGain (), -96.0, 12.0);
+            XMLUtils.getChildElementByName (slotElement, Music1010Tag.PARAMS).setAttribute (Music1010Tag.ATTR_GAIN, Long.toString (Math.round (gain * 1000.0)));
+            // The panning of the cell is stored in the range of -1000 (left) to 1000 (right)
+            final double panning = Math.clamp (instrumentSource.getPanning (), -1.0, 1.0);
+            XMLUtils.getChildElementByName (slotElement, Music1010Tag.PARAMS).setAttribute (Music1010Tag.ATTR_PANNING, Long.toString (Math.round (panning * 1000.0)));
+
+            createVelocityModulators (document, slotElement, multisampleSource);
 
             // Create sample entries for all sample zones of all groups, adds workaround for silence
             // outside of range
@@ -381,7 +396,9 @@ public class Music1010Creator extends AbstractMusic1010Creator
             if (exclusiveGroup > 0)
                 paramsElement.setAttribute (Music1010Tag.ATTR_CHOKE_GROUP, Integer.toString (exclusiveGroup));
 
+            Music1010PolyMode.writePolyphony (paramsElement, multisampleSource);
             createFilter (paramsElement, multisampleSource);
+            createLfoModulators (document, slotElement, paramsElement, multisampleSource, true);
         }
 
         return this.createXMLString (document);

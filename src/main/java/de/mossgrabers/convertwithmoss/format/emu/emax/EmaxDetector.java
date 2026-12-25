@@ -97,15 +97,16 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
             if (data.length == 0)
                 return Collections.emptyList ();
             final List<IMultisampleSource> multisampleSources = new ArrayList<> ();
+            final boolean isDiskImage = isDiskImage (sourceFile);
             // A file may hold more than one bank - a hard disk image keeps up to 35 of them - and a
             // bank does not have to start at the beginning of the file: an EM1 file puts a
             // signature in front of it and a floppy image the operating system, so it is searched
             int offset = 0;
             while (offset + EmaxConstants.PARAMETER_SIZE <= data.length)
-                if (isBank (data, offset))
+                if (isBank (data, offset, isDiskImage))
                 {
-                    multisampleSources.addAll (this.parseBank (sourceFile, data, offset));
-                    offset += EmaxConstants.PARAMETER_SIZE + readInt32 (data, offset + EmaxConstants.SAMPLE_MEMORY_USED) * getModel (data, offset).getBytesPerFrame ();
+                    multisampleSources.addAll (this.parseBank (sourceFile, data, offset, isDiskImage));
+                    offset = getAudioOffset (data, offset, isDiskImage) + readInt32 (data, offset + EmaxConstants.SAMPLE_MEMORY_USED) * getModel (data, offset).getBytesPerFrame ();
                 }
                 else
                     offset++;
@@ -116,6 +117,38 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
             this.notifier.logError ("IDS_NOTIFY_ERR_LOAD_FILE", ex);
             return Collections.emptyList ();
         }
+    }
+
+
+    /**
+     * Check if a file is the image of a floppy disk or a hard disk. On its disks the Emax keeps 8
+     * KB of unused memory between the parameter memory and the sample memory of a bank, which the
+     * files that hold the memory of the sampler (EM1, EB1) leave out. A bank of the Emax II has no
+     * such gap.
+     *
+     * @param sourceFile The file
+     * @return True if it is a disk image
+     */
+    private static boolean isDiskImage (final File sourceFile)
+    {
+        final String name = sourceFile.getName ().toLowerCase (Locale.US);
+        return name.endsWith (".em1fd") || name.endsWith (".ez1") || name.endsWith (".img") || name.endsWith (ENDING_HFE);
+    }
+
+
+    /**
+     * Get the position of the audio of a bank, which follows the parameter memory - on the disks of
+     * the Emax with a gap of 8 KB in between.
+     *
+     * @param data The data which holds the bank
+     * @param bank The position of the bank
+     * @param isDiskImage True if the data is the image of a floppy disk or a hard disk
+     * @return The position of the audio
+     */
+    private static int getAudioOffset (final byte [] data, final int bank, final boolean isDiskImage)
+    {
+        final int offset = bank + EmaxConstants.PARAMETER_SIZE;
+        return isDiskImage && getModel (data, bank) == EmaxModel.EMAX ? offset + EmaxConstants.DISK_SAMPLE_MEMORY_GAP : offset;
     }
 
 
@@ -150,9 +183,10 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      *
      * @param data The data to check
      * @param offset The position at which the bank would start
+     * @param isDiskImage True if the data is the image of a floppy disk or a hard disk
      * @return True if this is a bank
      */
-    private static boolean isBank (final byte [] data, final int offset)
+    private static boolean isBank (final byte [] data, final int offset, final boolean isDiskImage)
     {
         if (readInt32 (data, offset + EmaxConstants.SAMPLE_DIRECTORY_TOP) != DIRECTORY_TOP)
             return false;
@@ -176,7 +210,7 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
         final int usedSampleMemory = readInt32 (data, offset + EmaxConstants.SAMPLE_MEMORY_USED);
         if (usedSampleMemory < 0 || usedSampleMemory > EmaxConstants.MEMORY_FRAMES_EMAX_2_MAX)
             return false;
-        return offset + EmaxConstants.PARAMETER_SIZE + (long) usedSampleMemory * model.getBytesPerFrame () <= data.length;
+        return getAudioOffset (data, offset, isDiskImage) + (long) usedSampleMemory * model.getBytesPerFrame () <= data.length;
     }
 
 
@@ -207,12 +241,13 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      * @param sourceFile The file the bank came from
      * @param data The data which holds the bank
      * @param bank The position of the bank
+     * @param isDiskImage True if the data is the image of a floppy disk or a hard disk
      * @return One multi-sample source per preset
      */
-    private List<IMultisampleSource> parseBank (final File sourceFile, final byte [] data, final int bank)
+    private List<IMultisampleSource> parseBank (final File sourceFile, final byte [] data, final int bank, final boolean isDiskImage)
     {
         final EmaxModel model = getModel (data, bank);
-        final List<Sample> samples = readSampleDirectory (data, bank, model);
+        final List<Sample> samples = readSampleDirectory (data, bank, model, getAudioOffset (data, bank, isDiskImage));
         if (samples.isEmpty ())
             return Collections.emptyList ();
 
@@ -253,9 +288,10 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      * @param data The data which holds the bank
      * @param bank The position of the bank
      * @param model The sampler which the bank belongs to
+     * @param audioOffset The position of the audio of the bank
      * @return The samples; an entry is null where it does not describe usable audio
      */
-    private static List<Sample> readSampleDirectory (final byte [] data, final int bank, final EmaxModel model)
+    private static List<Sample> readSampleDirectory (final byte [] data, final int bank, final EmaxModel model, final int audioOffset)
     {
         final int numSamples = (EmaxConstants.CPU_END - readInt32 (data, bank + EmaxConstants.SAMPLE_DIRECTORY_BOTTOM)) / EmaxConstants.SAMPLE_ENTRY_SIZE;
         final int usedSampleMemory = readInt32 (data, bank + EmaxConstants.SAMPLE_MEMORY_USED);
@@ -277,7 +313,7 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
             final Sample sample = new Sample ();
             sample.model = model;
             sample.data = data;
-            sample.audioOffset = bank + EmaxConstants.PARAMETER_SIZE;
+            sample.audioOffset = audioOffset;
             sample.start = start;
             sample.end = end;
             sample.loopStart = readInt32 (data, entry + EmaxConstants.SAMPLE_LOOP_START);
@@ -357,7 +393,8 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
     private IMultisampleSource parsePreset (final File sourceFile, final byte [] data, final int bank, final int preset, final List<Sample> samples, final String bankName)
     {
         final int numKeyAreas = data[bank + preset + EmaxConstants.PRESET_KEY_AREA_COUNT] & 0xFF;
-        final IGroup [] groups = new IGroup []
+        final int modWheelDestination = EmaxConstants.getModWheelDestination (data, bank + preset);
+        final IGroup [] groups =
         {
             new DefaultGroup ("Layer 1"),
             new DefaultGroup ("Layer 2")
@@ -383,7 +420,7 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
                 final int voice = data[entry + (layer == 0 ? EmaxConstants.VOICE_TABLE_PRIMARY : EmaxConstants.VOICE_TABLE_SECONDARY)] & 0xFF;
                 if (voice == EmaxConstants.VOICE_NONE)
                     continue;
-                final ISampleZone zone = createZone (data, bank + preset + getVoiceOffset (numKeyAreas, voice), samples, key, lastKey);
+                final ISampleZone zone = createZone (data, bank + preset + getVoiceOffset (numKeyAreas, voice), samples, key, lastKey, modWheelDestination);
                 if (zone != null)
                     groups[layer].addSampleZone (zone);
             }
@@ -410,9 +447,11 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      * @param samples The samples of the bank
      * @param lowKey The first key of the run
      * @param highKey The last key of the run
+     * @param modWheelDestination The real-time destination which the right wheel (the modulation
+     *            wheel) of the preset controls, 0 for none
      * @return The zone or null if the sample of the voice holds no audio
      */
-    private static ISampleZone createZone (final byte [] data, final int voice, final List<Sample> samples, final int lowKey, final int highKey)
+    private static ISampleZone createZone (final byte [] data, final int voice, final List<Sample> samples, final int lowKey, final int highKey, final int modWheelDestination)
     {
         final int sampleIndex = data[voice + EmaxConstants.VOICE_SAMPLE] & 0xFF;
         final Sample sample = samples.get (sampleIndex);
@@ -425,7 +464,8 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
 
         final byte [] voiceRecord = new byte [EmaxConstants.VOICE_SIZE];
         System.arraycopy (data, voice, voiceRecord, 0, EmaxConstants.VOICE_SIZE);
-        applyVoiceParameters (zone, voiceRecord);
+        applyVoiceParameters (zone, voiceRecord, modWheelDestination);
+        zone.setGain (zone.getGain () + sample.gainCorrection);
 
         if ((sample.flags & EmaxConstants.SAMPLE_FLAG_LOOP) > 0 && sample.loopEnd > sample.loopStart && sample.loopStart >= sample.start && sample.loopEnd <= sample.end)
         {
@@ -444,8 +484,9 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      *
      * @param zone The zone to fill
      * @param voiceRecord The voice record
+     * @param modWheelDestination The real-time destination which the modulation wheel controls
      */
-    private static void applyVoiceParameters (final ISampleZone zone, final byte [] voiceRecord)
+    private static void applyVoiceParameters (final ISampleZone zone, final byte [] voiceRecord, final int modWheelDestination)
     {
         // The panning nibble runs from 1 to 15 with 8 in the middle; 1 is fully right and 15 fully
         // left, which the sampler shows as +07 to -07
@@ -467,8 +508,8 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
         if (velocityRange > 0)
             zone.getAmplitudeVelocityModulator ().setDepth (Math.clamp (velocityRange / ILfoModulator.MAX_VOLUME_DEPTH, 0, 1));
 
-        applyLfo (zone, voiceRecord);
-        applyFilter (zone, voiceRecord);
+        applyLfo (zone, voiceRecord, modWheelDestination);
+        applyFilter (zone, voiceRecord, modWheelDestination);
     }
 
 
@@ -496,27 +537,49 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      *
      * @param zone The zone to fill
      * @param voiceRecord The voice record
+     * @param modWheelDestination The real-time destination which the modulation wheel controls
      */
-    private static void applyLfo (final ISampleZone zone, final byte [] voiceRecord)
+    private static void applyLfo (final ISampleZone zone, final byte [] voiceRecord, final int modWheelDestination)
     {
         final double rate = EmaxConstants.getLfoRate (EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_RATE, 7));
         final double delay = EmaxConstants.getLfoDelayTime (EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_DELAY, 6));
 
         final int toPitch = EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_TO_PITCH, 4);
-        if (toPitch > 0)
+        final boolean isPitchModWheel = EmaxConstants.isModWheelControlled (voiceRecord, modWheelDestination, EmaxConstants.REALTIME_LFO_TO_PITCH);
+        if (toPitch > 0 || isPitchModWheel)
         {
             final ILfoModulator modulator = zone.getPitchLfoModulator ();
-            modulator.setDepth (Math.clamp (toPitch * EmaxConstants.LFO_PITCH_CENTS_PER_STEP / IEnvelope.MAX_ENVELOPE_DEPTH, 0, 1));
+            setLfoDepth (modulator, isPitchModWheel, toPitch, EmaxConstants.LFO_PITCH_CENTS_PER_STEP / IEnvelope.MAX_ENVELOPE_DEPTH);
             setLfo (modulator.getSource (), rate, delay);
         }
 
         final int toVolume = EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_TO_VOLUME, 4);
-        if (toVolume > 0)
+        final boolean isVolumeModWheel = EmaxConstants.isModWheelControlled (voiceRecord, modWheelDestination, EmaxConstants.REALTIME_LFO_TO_VOLUME);
+        if (toVolume > 0 || isVolumeModWheel)
         {
             final ILfoModulator modulator = zone.getAmplitudeLfoModulator ();
-            modulator.setDepth (Math.clamp (toVolume * EmaxConstants.LFO_VOLUME_DB_PER_STEP / ILfoModulator.MAX_VOLUME_DEPTH, 0, 1));
+            setLfoDepth (modulator, isVolumeModWheel, toVolume, EmaxConstants.LFO_VOLUME_DB_PER_STEP / ILfoModulator.MAX_VOLUME_DEPTH);
             setLfo (modulator.getSource (), rate, delay);
         }
+    }
+
+
+    /**
+     * Set the depth of one routing of the LFO. When the modulation wheel controls the routing, it
+     * overrides the amount of the voice, as the operations manual states: without the wheel there
+     * is no modulation, with the wheel fully up the largest amount, which is an assumption.
+     *
+     * @param modulator The LFO modulator
+     * @param isModWheel True if the modulation wheel controls the routing
+     * @param amount The amount of the voice, 0 to 15
+     * @param depthPerStep The depth of the model which one step of the amount is worth
+     */
+    private static void setLfoDepth (final ILfoModulator modulator, final boolean isModWheel, final int amount, final double depthPerStep)
+    {
+        if (isModWheel)
+            modulator.getDepthModWheelModulator ().setDepth (Math.clamp (EmaxConstants.LFO_DEPTH_MAX * depthPerStep, 0, 1));
+        else
+            modulator.setDepth (Math.clamp (amount * depthPerStep, 0, 1));
     }
 
 
@@ -540,16 +603,18 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
      *
      * @param zone The zone to fill
      * @param voiceRecord The voice record
+     * @param modWheelDestination The real-time destination which the modulation wheel controls
      */
-    private static void applyFilter (final ISampleZone zone, final byte [] voiceRecord)
+    private static void applyFilter (final ISampleZone zone, final byte [] voiceRecord, final int modWheelDestination)
     {
         final int cutoff = EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_FILTER_CUTOFF_BITS, 7);
         final int envelopeAmount = EmaxConstants.readSignedVoiceField (voiceRecord, EmaxConstants.VOICE_FILTER_ENV_AMOUNT, 7);
         final int tracking = EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_FILTER_TRACKING, 4);
         final int resonance = EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_FILTER_RESONANCE, 7);
         final int lfoToCutoff = EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_TO_CUTOFF, 4);
+        final boolean isCutoffModWheel = EmaxConstants.isModWheelControlled (voiceRecord, modWheelDestination, EmaxConstants.REALTIME_LFO_TO_CUTOFF);
         // A filter which is fully open, does not resonate and is not modulated does nothing
-        if (cutoff >= EmaxConstants.FILTER_CUTOFF_MAX && envelopeAmount == 0 && tracking == 0 && resonance == 0 && lfoToCutoff == 0)
+        if (cutoff >= EmaxConstants.FILTER_CUTOFF_MAX && envelopeAmount == 0 && tracking == 0 && resonance == 0 && lfoToCutoff == 0 && !isCutoffModWheel)
             return;
 
         // The model carries the resonance as 0 to 1 where 1 is 40 dB
@@ -569,10 +634,10 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
 
         // The LFO of the voice modulates the cutoff as well; it shares its rate and its delay with
         // the vibrato and the tremolo
-        if (lfoToCutoff > 0)
+        if (lfoToCutoff > 0 || isCutoffModWheel)
         {
             final ILfoModulator modulator = filter.getCutoffLfoModulator ();
-            modulator.setDepth (Math.clamp (lfoToCutoff * EmaxConstants.LFO_CUTOFF_CENTS_PER_STEP / IEnvelope.MAX_ENVELOPE_DEPTH, 0, 1));
+            setLfoDepth (modulator, isCutoffModWheel, lfoToCutoff, EmaxConstants.LFO_CUTOFF_CENTS_PER_STEP / IEnvelope.MAX_ENVELOPE_DEPTH);
             final double rate = EmaxConstants.getLfoRate (EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_RATE, 7));
             final double delay = EmaxConstants.getLfoDelayTime (EmaxConstants.readVoiceField (voiceRecord, EmaxConstants.VOICE_LFO_DELAY, 6));
             setLfo (modulator.getSource (), rate, delay);
@@ -681,12 +746,15 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
         int                flags;
         int                sampleRate;
         InMemorySampleData sampleData;
+        /** The gain in dB which compensates the attenuation of the audio after its de-emphasis. */
+        double             gainCorrection;
 
 
         /**
-         * Get the audio of the sample, expanded from the companded bytes of the bank. The presets
-         * of a bank reference the same samples over and over, so the audio is expanded once and
-         * shared by all zones which play it instead of being copied for each of them.
+         * Get the audio of the sample, expanded from the companded bytes of the bank and
+         * de-emphasized (Emax) or as stored (Emax II). The presets of a bank reference the same
+         * samples over and over, so the audio is expanded once and shared by all zones which play
+         * it instead of being copied for each of them.
          *
          * @return The sample data
          */
@@ -701,12 +769,29 @@ public class EmaxDetector extends AbstractDetector<MetadataSettingsUI>
                     // uses as well
                     System.arraycopy (this.data, this.audioOffset + this.start * 2, pcm, 0, numFrames * 2);
                 else
+                {
+                    // The Emax stores its 8 bit audio pre-emphasized and de-emphasizes it when it
+                    // plays it. The de-emphasis raises the low frequencies, so the audio of a few
+                    // samples gets too loud for 16 bit; it is attenuated to fit and the sample
+                    // keeps the attenuation, which the gain of its zones compensates
+                    final double [] audio = new double [numFrames];
+                    double value = 0;
+                    double peak = 0;
                     for (int i = 0; i < numFrames; i++)
                     {
-                        final short value = EmaxConstants.expand (this.data[this.audioOffset + this.start + i]);
-                        pcm[i * 2] = (byte) (value & 0xFF);
-                        pcm[i * 2 + 1] = (byte) (value >> 8 & 0xFF);
+                        value = EmaxConstants.DEEMPHASIS_POLE * value + EmaxConstants.DEEMPHASIS_GAIN * EmaxConstants.expand (this.data[this.audioOffset + this.start + i]);
+                        audio[i] = value;
+                        peak = Math.max (peak, Math.abs (value));
                     }
+                    final double attenuation = peak > Short.MAX_VALUE ? Short.MAX_VALUE / peak : 1;
+                    this.gainCorrection = -20 * Math.log10 (attenuation);
+                    for (int i = 0; i < numFrames; i++)
+                    {
+                        final int sampleValue = (int) Math.round (audio[i] * attenuation);
+                        pcm[i * 2] = (byte) (sampleValue & 0xFF);
+                        pcm[i * 2 + 1] = (byte) (sampleValue >> 8 & 0xFF);
+                    }
+                }
                 this.sampleData = new InMemorySampleData (new DefaultAudioMetadata (1, this.sampleRate, 16, numFrames), pcm);
             }
             return this.sampleData;

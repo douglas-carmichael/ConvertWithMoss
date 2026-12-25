@@ -32,54 +32,58 @@ import de.mossgrabers.convertwithmoss.core.INotifier;
 import de.mossgrabers.convertwithmoss.core.detector.AbstractDetector;
 import de.mossgrabers.convertwithmoss.core.model.ISampleData;
 import de.mossgrabers.convertwithmoss.format.ableton.AbletonBinaryDecoder.DecodedObject;
-import de.mossgrabers.tools.FileUtils;
 import de.mossgrabers.tools.ui.Functions;
 
 
 /**
- * A Live Pack (*.alp) of Ableton Live: a folder with presets, Live Sets and samples which is
- * stored in one file. The file starts with 'pl-a' and the position of its table of contents, which
- * follows the content of all files at the end of the file. The table of contents is a tree of the
- * files and folders with the position and the size of the content of each file. Samples are
- * compressed with FLAC and carry '.flac' after their original name, e.g. 'Kick.wav.flac', all
- * other files are stored as they are. Most packs are additionally compressed as a whole with GZIP;
- * since the table of contents is at the end and the files are read from their positions, such a
- * pack is de-compressed into a temporary file first.
+ * A Live Pack (*.alp) of Ableton Live: a folder with presets, Live Sets and samples which is stored
+ * in one file. The file starts with 'pl-a' and the position of its table of contents, which follows
+ * the content of all files at the end of the file. The table of contents is a tree of the files and
+ * folders with the position and the size of the content of each file. Samples are compressed with
+ * FLAC and carry '.flac' after their original name, e.g. 'Kick.wav.flac', all other files are
+ * stored as they are. Packs which are downloaded from Ableton store their samples encrypted
+ * instead, with '.eflac' after their original name, which only Live can decrypt when it installs
+ * the pack. Most packs are additionally compressed as a whole with GZIP; since the table of
+ * contents is at the end and the files are read from their positions, such a pack is de-compressed
+ * into a temporary file first.
  *
  * @author Jürgen Moßgraber
  */
 public class AbletonLivePack
 {
-    private static final byte []  PACK_ID              =
+    private static final String            IDS_ADV_PACK_BROKEN = "IDS_ADV_PACK_BROKEN";
+    private static final byte []           PACK_ID             =
     {
         'p',
         'l',
         '-',
         'a'
     };
-    private static final int      HEADER_SIZE          = 12;
+    private static final int               HEADER_SIZE         = 12;
     /** Files and the table of contents are only read into memory up to this size. */
-    private static final int      MAX_MEMORY_SIZE      = 256 * 1024 * 1024;
-    private static final String   FLAC_ENDING          = ".flac";
+    private static final int               MAX_MEMORY_SIZE     = 256 * 1024 * 1024;
+    private static final String            FLAC_ENDING         = ".flac";
+    private static final String            EFLAC_ENDING        = ".eflac";
 
-    private static final String   TYPE_CONTENT_INFO    = "PackageContentInfo";
-    private static final String   FIELD_ROOT_ITEM      = "RootItem";
-    private static final String   FIELD_NAME           = "Name";
-    private static final String   FIELD_CHILDREN       = "Children";
-    private static final String   FIELD_IS_DIR         = "IsDir";
-    private static final String   FIELD_OFFSET         = "FileDataOffset";
-    private static final String   FIELD_SIZE           = "FileSize";
-    private static final String   FIELD_IS_COMPRESSED  = "IsCompressed";
+    private static final String            TYPE_CONTENT_INFO   = "PackageContentInfo";
+    private static final String            FIELD_ROOT_ITEM     = "RootItem";
+    private static final String            FIELD_NAME          = "Name";
+    private static final String            FIELD_CHILDREN      = "Children";
+    private static final String            FIELD_IS_DIR        = "IsDir";
+    private static final String            FIELD_OFFSET        = "FileDataOffset";
+    private static final String            FIELD_SIZE          = "FileSize";
+    private static final String            FIELD_IS_COMPRESSED = "IsCompressed";
 
-    private final File            packFile;
-    private final File            dataFile;
-    private final boolean         isTemporary;
-    private final List<Entry>     files                = new ArrayList<> ();
-    private final Map<String, Entry> entries           = new HashMap<> ();
-    private final Map<String, Entry> entriesIgnoreCase = new HashMap<> ();
-    private final Map<String, List<Entry>> filesByName = new HashMap<> ();
-    private final Map<String, File> extractedFiles     = new HashMap<> ();
-    private File                  extractFolder;
+    private final File                     packFile;
+    private final File                     dataFile;
+    private final boolean                  isTemporary;
+    private final List<Entry>              files               = new ArrayList<> ();
+    private final Map<String, Entry>       entries             = new HashMap<> ();
+    private final Map<String, Entry>       entriesIgnoreCase   = new HashMap<> ();
+    private final Map<String, List<Entry>> filesByName         = new HashMap<> ();
+    private final Map<String, File>        extractedFiles      = new HashMap<> ();
+    private File                           extractFolder;
+    private int                            numberOfEncryptedSamples;
 
 
     /**
@@ -106,14 +110,28 @@ public class AbletonLivePack
 
         /**
          * Get the name of the file before it was added to the pack, which is the name without
-         * '.flac' for a compressed sample.
+         * '.flac' for a compressed sample and without '.eflac' for an encrypted one.
          *
          * @return The name
          */
         public String getOriginalName ()
         {
             final String name = this.getName ();
+            if (this.isEncrypted ())
+                return name.substring (0, name.length () - EFLAC_ENDING.length ());
             return this.isCompressed && name.toLowerCase (Locale.US).endsWith (FLAC_ENDING) ? name.substring (0, name.length () - FLAC_ENDING.length ()) : name;
+        }
+
+
+        /**
+         * Test if the file is a sample which is encrypted. Only Live can decrypt it when it
+         * installs the pack.
+         *
+         * @return True if it is encrypted
+         */
+        public boolean isEncrypted ()
+        {
+            return !this.isFolder && this.getName ().toLowerCase (Locale.US).endsWith (EFLAC_ENDING);
         }
 
 
@@ -192,7 +210,7 @@ public class AbletonLivePack
             final long position = ByteBuffer.wrap (header, PACK_ID.length, 8).order (ByteOrder.LITTLE_ENDIAN).getLong ();
             final long size = file.length () - position;
             if (position < HEADER_SIZE || size <= 0 || size > MAX_MEMORY_SIZE)
-                throw new IOException (Functions.getMessage ("IDS_ADV_PACK_BROKEN", Long.toString (position)));
+                throw new IOException (Functions.getMessage (IDS_ADV_PACK_BROKEN, Long.toString (position)));
             tableOfContents = new byte [(int) size];
             file.seek (position);
             file.readFully (tableOfContents);
@@ -208,7 +226,7 @@ public class AbletonLivePack
                     return;
                 }
             }
-        throw new IOException (Functions.getMessage ("IDS_ADV_PACK_BROKEN", "0"));
+        throw new IOException (Functions.getMessage (IDS_ADV_PACK_BROKEN, "0"));
     }
 
 
@@ -237,6 +255,8 @@ public class AbletonLivePack
             else
             {
                 this.files.add (entry);
+                if (entry.isEncrypted ())
+                    this.numberOfEncryptedSamples++;
                 this.filesByName.computeIfAbsent (entry.getOriginalName ().toLowerCase (Locale.US), _ -> new ArrayList<> ()).add (entry);
             }
         }
@@ -266,6 +286,17 @@ public class AbletonLivePack
 
 
     /**
+     * Get the number of samples of the pack which are encrypted.
+     *
+     * @return The number of encrypted samples
+     */
+    public int getNumberOfEncryptedSamples ()
+    {
+        return this.numberOfEncryptedSamples;
+    }
+
+
+    /**
      * Read the complete content of a file of the pack.
      *
      * @param entry The file
@@ -275,7 +306,7 @@ public class AbletonLivePack
     public byte [] readContent (final Entry entry) throws IOException
     {
         if (entry.size () > MAX_MEMORY_SIZE)
-            throw new IOException (Functions.getMessage ("IDS_ADV_PACK_BROKEN", Long.toString (entry.offset ())));
+            throw new IOException (Functions.getMessage (IDS_ADV_PACK_BROKEN, Long.toString (entry.offset ())));
 
         try (final InputStream in = this.openStream (entry))
         {
@@ -298,8 +329,9 @@ public class AbletonLivePack
 
 
     /**
-     * Get a file by its path. A sample which is compressed with FLAC is found with the path of the
-     * original file as well. If no file has exactly the path, the case of the letters is ignored.
+     * Get a file by its path. A sample which is compressed with FLAC or encrypted is found with the
+     * path of the original file as well. If no file has exactly the path, the case of the letters
+     * is ignored.
      *
      * @param path The path relative to the root of the pack, may contain '.' and '..'
      * @return The file, empty if the path does not lead to a file of the pack
@@ -314,7 +346,8 @@ public class AbletonLivePack
         for (final String candidate: new String []
         {
             p,
-            p + FLAC_ENDING
+            p + FLAC_ENDING,
+            p + EFLAC_ENDING
         })
         {
             final Entry entry = this.entries.get (candidate);
@@ -324,7 +357,8 @@ public class AbletonLivePack
         for (final String candidate: new String []
         {
             p,
-            p + FLAC_ENDING
+            p + FLAC_ENDING,
+            p + EFLAC_ENDING
         })
         {
             final Entry entry = this.entriesIgnoreCase.get (candidate.toLowerCase (Locale.US));
@@ -373,10 +407,12 @@ public class AbletonLivePack
      * @param entry The sample file
      * @param notifier Where to report errors
      * @return The sample data
-     * @throws IOException The sample could not be read
+     * @throws IOException The sample could not be read or is encrypted
      */
     public synchronized ISampleData createSampleData (final Entry entry, final INotifier notifier) throws IOException
     {
+        if (entry.isEncrypted ())
+            throw new IOException (Functions.getMessage ("IDS_ADV_PACK_ENCRYPTED_SAMPLE", entry.path ()));
         if (entry.isCompressed () && entry.getName ().toLowerCase (Locale.US).endsWith (FLAC_ENDING))
             return new AbletonLivePackSampleData (this, entry);
 
@@ -523,7 +559,7 @@ public class AbletonLivePack
             try
             {
                 if (offset < 0 || size < 0 || offset + size > this.file.length ())
-                    throw new IOException (Functions.getMessage ("IDS_ADV_PACK_BROKEN", Long.toString (offset)));
+                    throw new IOException (Functions.getMessage (IDS_ADV_PACK_BROKEN, Long.toString (offset)));
                 this.file.seek (offset);
             }
             catch (final IOException ex)
