@@ -314,7 +314,8 @@ public class Sf2Creator extends AbstractCreator<Sf2CreatorUI>
                 if (is24Bit && !shouldDownsample)
                     contains24Bit = true;
 
-                // The start position of the next sample needs to be calculated from the length of the
+                // The start position of the next sample needs to be calculated from the length of
+                // the
                 // converted data since its padding depends on the number of samples
                 final List<byte []> sampleDataList = convertData (data, numSamples, is24Bit, isStereo, shouldDownsample);
                 if (isStereo)
@@ -322,7 +323,7 @@ public class Sf2Creator extends AbstractCreator<Sf2CreatorUI>
                     final Sf2SampleDescriptor leftDesc = createSf2SampleDescriptor (Sf2SampleDescriptor.LEFT, globalcounters.sampleIndex, globalcounters.sampleStartPosition, sampleZone, formatChunk, numSamples, sampleDataList.get (0), sampleDataList.get (1));
                     globalcounters.sampleStartPosition += sampleDataList.get (0).length / 2;
                     final Sf2SampleDescriptor rightDesc = createSf2SampleDescriptor (Sf2SampleDescriptor.RIGHT, globalcounters.sampleIndex + 1, globalcounters.sampleStartPosition, sampleZone, formatChunk, numSamples, sampleDataList.get (2), sampleDataList.get (3));
-                    globalcounters.sampleStartPosition += sampleDataList.get (0).length / 2;
+                    globalcounters.sampleStartPosition += sampleDataList.get (2).length / 2;
                     leftDesc.setLinkedSample (globalcounters.sampleIndex + 1);
                     rightDesc.setLinkedSample (globalcounters.sampleIndex);
                     modulationLfoCollision |= createInstrumentZone (instrument, leftDesc, sampleZone);
